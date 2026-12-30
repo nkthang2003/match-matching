@@ -1,14 +1,2 @@
-import React from "react";
-import { SafeAreaProvider } from "react-native-safe-area-context";
-import { AuthProvider } from "./src/contexts/AuthContext";
-import { AppNavigator } from "./src/navigation/AppNavigator";
-
-export default function App() {
-  return (
-    <SafeAreaProvider>
-      <AuthProvider>
-        <AppNavigator />
-      </AuthProvider>
-    </SafeAreaProvider>
-  );
-}
+// package.json uses expo-router/entry. Keep this export for tools that inspect App.tsx.
+export { default } from "./src/app/_layout";

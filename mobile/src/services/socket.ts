@@ -14,7 +14,7 @@ export function connectSocket(accessToken: string): Socket {
       autoConnect: false,
       auth: { token: accessToken },
       reconnection: true,
-      reconnectionAttempts: 5,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1500,
     });
   } else {

@@ -8,6 +8,7 @@ import type {
   MockConfirmPaymentResponse,
   PaginatedResponse,
   PaymentProvider,
+  CheckInBooking,
 } from "@/types/api";
 
 export interface HoldBookingPayload {
@@ -70,6 +71,17 @@ export async function initiateBookingPaymentApi(
     { provider },
   );
   return data;
+}
+
+export async function checkInBookingApi(payload: {
+  bookingCode?: string;
+  qrToken?: string;
+}): Promise<CheckInBooking> {
+  const { data } = await api.post<{ booking: CheckInBooking }>(
+    "/bookings/check-in",
+    payload,
+  );
+  return data.booking;
 }
 
 export async function mockConfirmPaymentApi(

@@ -6,10 +6,14 @@ import {
   listMyNotificationsController,
   markAllNotificationsReadController,
   markNotificationReadController,
+  registerDeviceTokenController,
+  unregisterDeviceTokenController,
 } from "./notifications.controller";
 import {
   listNotificationsQuerySchema,
   notificationIdParamsSchema,
+  registerDeviceTokenBodySchema,
+  unregisterDeviceTokenBodySchema,
 } from "./notifications.schema";
 
 export const notificationsRouter = Router();
@@ -22,6 +26,16 @@ notificationsRouter.get(
   listMyNotificationsController,
 );
 notificationsRouter.get("/unread-count", getUnreadCountController);
+notificationsRouter.post(
+  "/device-tokens",
+  validate({ body: registerDeviceTokenBodySchema }),
+  registerDeviceTokenController,
+);
+notificationsRouter.delete(
+  "/device-tokens",
+  validate({ body: unregisterDeviceTokenBodySchema }),
+  unregisterDeviceTokenController,
+);
 notificationsRouter.patch("/read-all", markAllNotificationsReadController);
 notificationsRouter.patch(
   "/:id/read",

@@ -1,4 +1,4 @@
-export type UserRole = "PLAYER" | "OWNER" | "ADMIN";
+export type UserRole = "USER" | "OWNER" | "ADMIN";
 
 export interface AuthTokens {
   accessToken: string;
@@ -93,6 +93,52 @@ export interface ComplexItem {
 
 export interface NotificationsResponse extends PaginatedResponse<NotificationItem> {
   unreadCount: number;
+}
+export type CalendarEventType = "BOOKING" | "MATCH" | "PICKUP";
+export type ReminderMinutesBefore = 1440 | 120 | 30;
+export interface CalendarRoute {
+  pathname: string;
+  params: Record<string, string>;
+}
+export interface CalendarEvent {
+  eventType: CalendarEventType;
+  eventId: string;
+  sourceIds: {
+    bookingId: string;
+    matchId: string | null;
+    pickupPostId: string | null;
+    pickupApplicationId: string | null;
+  };
+  title: string;
+  startAt: string;
+  endAt: string;
+  venue: string;
+  address: string;
+  district: string;
+  status: string;
+  route: CalendarRoute;
+}
+export interface CalendarReminder {
+  id: string;
+  userId: string;
+  eventType: CalendarEventType;
+  eventId: string;
+  minutesBefore: ReminderMinutesBefore;
+  scheduledFor: string;
+  remindAt: string;
+  isEnabled: boolean;
+  sentAt: string | null;
+  claimedAt: string | null;
+  claimToken: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface DeviceTokenItem {
+  id: string;
+  userId: string;
+  expoPushToken: string;
+  platform: "ios" | "android";
+  updatedAt: string;
 }
 export type BookingStatus =
   | "HOLD"
@@ -291,4 +337,203 @@ export interface MockConfirmPaymentResponse {
   payment: PaymentItem;
   booking: BookingBase;
   alreadyProcessed: boolean;
+}
+
+export type ReviewTargetType = "COMPLEX" | "PLAYER";
+
+export interface PublicPlayer {
+  id: string;
+  fullName: string;
+  playerProfile?: {
+    skillLevel?: string | null;
+    preferredPositions?: string[];
+    preferredFoot?: string | null;
+    reliabilityScore?: number;
+  } | null;
+}
+
+export interface ReviewItem {
+  id: string;
+  bookingId: string;
+  reviewerId: string;
+  targetType: ReviewTargetType;
+  targetId: string;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+  reviewer: PublicPlayer;
+  booking?: {
+    id: string;
+    bookingCode: string;
+    startAt: string;
+    pitch: {
+      name: string;
+      complex: { id: string; name: string };
+    };
+  };
+}
+
+export interface RatingSummary {
+  averageRating: number;
+  totalReviews: number;
+  breakdown: Record<number, number>;
+}
+
+export interface CreateReviewPayload {
+  bookingId: string;
+  targetType: ReviewTargetType;
+  targetId: string;
+  rating: number;
+  comment?: string;
+}
+
+export interface ReliabilityLogItem {
+  id: string;
+  userId: string;
+  bookingId: string | null;
+  matchId: string | null;
+  delta: number;
+  reason: string;
+  createdAt: string;
+}
+
+export type SkillLevel =
+  | "BEGINNER"
+  | "INTERMEDIATE"
+  | "ADVANCED"
+  | "SEMI_PRO";
+export type TeamRole = "CAPTAIN" | "MEMBER";
+
+export interface TeamBase {
+  id: string;
+  name: string;
+  logoUrl: string | null;
+  jerseyColor: string | null;
+  skillLevel: SkillLevel;
+  area: string | null;
+  captainId: string;
+  createdAt: string;
+  updatedAt: string;
+  captain: PublicPlayer;
+  _count: { members: number };
+}
+
+export interface MyTeamItem extends TeamBase {
+  myRole: TeamRole | null;
+  joinedAt: string | null;
+}
+
+export interface TeamMember {
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  joinedAt: string;
+  user: PublicPlayer;
+}
+
+export interface TeamDetail extends TeamBase {
+  members: TeamMember[];
+}
+
+export interface TeamPayload {
+  name: string;
+  logoUrl?: string;
+  jerseyColor?: string;
+  skillLevel: SkillLevel;
+  area?: string;
+}
+
+export type MatchType = "FRIENDLY" | "PICKUP" | "BOTH";
+export type MatchStatus = "OPEN" | "MATCHED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+export type MatchRequestStatus = "PENDING" | "ACCEPTED" | "REJECTED" | "WITHDRAWN";
+export type CostSplitType = "SPLIT_50_50" | "SPLIT_60_40" | "HOST_PAYS" | "LOSER_PAYS" | "PER_PLAYER";
+export type PlayerPosition = "GK" | "DF" | "MF" | "FW";
+export type PickupPostStatus = "OPEN" | "FULL" | "CLOSED";
+export type PickupApplicationStatus = "PENDING" | "APPROVED" | "WAITLISTED" | "REJECTED" | "CANCELLED" | "NO_SHOW";
+export interface MatchTeam { id: string; name: string; logoUrl?: string | null; jerseyColor?: string | null; skillLevel?: SkillLevel; area?: string | null; captainId?: string; _count?: { members: number }; }
+export interface MatchBooking { id: string; bookingCode: string; startAt: string; endAt: string; totalAmount?: number; status: BookingStatus; pitch: { id: string; name: string; pitchType: number; surface?: string | null; complex: { id: string; name: string; address: string; district: string; lat?: number; lng?: number } } }
+export interface ChatRoomRef { id: string; type: "FRIENDLY" | "PICKUP"; }
+export interface MatchItem {
+  id: string; bookingId: string | null; creatorId: string; hostTeamId: string | null; opponentTeamId: string | null;
+  matchType: MatchType; skillLevel: SkillLevel; jerseyColor: string | null; costSplitType: CostSplitType; status: MatchStatus;
+  description: string | null; createdAt: string; updatedAt: string; creator: PublicPlayer; hostTeam: MatchTeam | null;
+  opponentTeam: MatchTeam | null; booking: MatchBooking | null; pickupPost: PickupPostBase | null; chatRooms?: ChatRoomRef[]; _count: { requests: number };
+}
+export interface PickupPostBase { id: string; matchId: string; totalNeeded: number; approvedCount: number; feePerPlayer: number; neededPositions: PlayerPosition[]; autoApprove: boolean; note: string | null; status: PickupPostStatus; createdAt: string; updatedAt: string; remainingSlots?: number; }
+export interface PickupPost extends PickupPostBase { match: MatchItem; remainingSlots: number; _count?: { applications: number }; }
+export interface MatchRequest { id: string; matchId: string; teamId: string; message: string | null; jerseyColor: string | null; status: MatchRequestStatus; createdAt: string; updatedAt: string; team: MatchTeam & { captain?: { id: string; fullName: string; phone?: string | null } }; }
+export interface PickupApplication { id: string; pickupPostId: string; userId: string; position: PlayerPosition | null; note: string | null; status: PickupApplicationStatus; confirmedAt: string | null; createdAt: string; updatedAt: string; user?: PublicPlayer & { phone?: string | null }; pickupPost?: PickupPostBase & { match: MatchItem }; }
+export interface CreateMatchPayload { bookingId?: string; hostTeamId?: string; matchType: MatchType; skillLevel: SkillLevel; jerseyColor?: string; costSplitType: CostSplitType; description?: string; pickup?: { totalNeeded: number; feePerPlayer: number; neededPositions: PlayerPosition[]; autoApprove: boolean; note?: string }; }
+
+export type ChatRoomType = "FRIENDLY" | "PICKUP";
+
+export interface ChatSender {
+  id: string;
+  fullName: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  content: string;
+  createdAt: string;
+  sender: ChatSender;
+}
+
+export interface ChatRoom {
+  id: string;
+  matchId: string;
+  type: ChatRoomType;
+  createdAt: string;
+  match: {
+    id: string;
+    matchType: MatchType;
+    status: MatchStatus;
+    hostTeam: { id: string; name: string; logoUrl: string | null } | null;
+    opponentTeam: { id: string; name: string; logoUrl: string | null } | null;
+    booking: {
+      id: string;
+      startAt: string;
+      endAt: string;
+      pitch: {
+        name: string;
+        complex: { id: string; name: string; district: string };
+      };
+    } | null;
+  };
+  lastMessage: ChatMessage | null;
+  _count: { messages: number };
+}
+
+export interface CursorPagination {
+  limit: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface ChatMessagesResponse {
+  items: ChatMessage[];
+  pagination: CursorPagination;
+}
+
+export interface CheckInBooking extends BookingBase {
+  user: { id: string; fullName: string; phone: string | null };
+  pitch: {
+    id: string;
+    name: string;
+    pitchType: number;
+    surface: string | null;
+    complex: { id: string; name: string; ownerId: string };
+  };
+  slots: {
+    id: string;
+    bookingId: string;
+    pitchId: string;
+    startAt: string;
+    endAt: string;
+    status: BookingSlotStatus;
+    isLinkedBlock: boolean;
+    pitch: { id: string; name: string; pitchType: number };
+  }[];
 }

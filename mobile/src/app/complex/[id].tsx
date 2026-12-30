@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useMemo, useState } from "react";
 import {
@@ -15,6 +20,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { createHoldBookingApi } from "@/features/bookings/bookings.api";
+import { listComplexReviewsApi } from "@/features/reviews/reviews.api";
 import {
   getComplexAvailabilityApi,
   getComplexByIdApi,
@@ -81,6 +87,18 @@ export default function ComplexDetailScreen() {
     enabled: Boolean(complexId),
   });
 
+  const reviewsQuery = useInfiniteQuery({
+    queryKey: ["reviews", "complex", complexId],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      listComplexReviewsApi(complexId, { page: pageParam, limit: 10 }),
+    getNextPageParam: (lastPage) =>
+      lastPage.pagination.page < lastPage.pagination.totalPages
+        ? lastPage.pagination.page + 1
+        : undefined,
+    enabled: Boolean(complexId),
+  });
+
   const holdMutation = useMutation({
     mutationFn: createHoldBookingApi,
     onSuccess: (res) => {
@@ -111,6 +129,8 @@ export default function ComplexDetailScreen() {
     () => availabilityQuery.data?.pitches ?? [],
     [availabilityQuery.data?.pitches],
   );
+  const reviews = reviewsQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const reviewSummary = reviewsQuery.data?.pages[0]?.summary;
 
   const pitchTypes = useMemo(() => {
     const list = complex?.pitches ?? [];
@@ -256,11 +276,14 @@ export default function ComplexDetailScreen() {
           refreshControl={
             <RefreshControl
               refreshing={
-                availabilityQuery.isRefetching || complexQuery.isRefetching
+                availabilityQuery.isRefetching ||
+                complexQuery.isRefetching ||
+                reviewsQuery.isRefetching
               }
               onRefresh={() => {
                 void complexQuery.refetch();
                 void availabilityQuery.refetch();
+                void reviewsQuery.refetch();
               }}
               tintColor="#0F8A43"
             />
@@ -505,6 +528,54 @@ export default function ComplexDetailScreen() {
               ))}
             </View>
           )}
+
+          <View style={styles.reviewsSection}>
+            <View style={styles.reviewsHeader}>
+              <View>
+                <Text style={styles.sectionTitle}>Đánh giá cụm sân</Text>
+                <Text style={styles.reviewSummary}>
+                  {reviewSummary
+                    ? `★ ${reviewSummary.averageRating} · ${reviewSummary.totalReviews} đánh giá`
+                    : "Đang cập nhật điểm đánh giá"}
+                </Text>
+              </View>
+              <Pressable onPress={() => router.push({ pathname: "/reviews/create", params: { complexId } })}>
+                <Text style={styles.writeReview}>Viết đánh giá</Text>
+              </Pressable>
+            </View>
+            {reviewsQuery.isLoading ? (
+              <ActivityIndicator color="#0F8A43" />
+            ) : reviewsQuery.error ? (
+              <View style={styles.loadingBlock}>
+                <Text style={styles.errorText}>
+                  {getApiErrorMessage(reviewsQuery.error, "Không tải được đánh giá.")}
+                </Text>
+                <Pressable style={styles.retryBtn} onPress={() => void reviewsQuery.refetch()}>
+                  <Text style={styles.retryText}>Thử lại</Text>
+                </Pressable>
+              </View>
+            ) : reviews.length === 0 ? (
+              <Text style={styles.muted}>Chưa có đánh giá nào cho cụm sân này.</Text>
+            ) : (
+              <>
+                {reviews.map((review) => (
+                  <View key={review.id} style={styles.reviewCard}>
+                    <View style={styles.reviewTop}>
+                      <Text style={styles.reviewerName}>{review.reviewer.fullName}</Text>
+                      <Text style={styles.reviewStars}>{"★".repeat(review.rating)}{"☆".repeat(5 - review.rating)}</Text>
+                    </View>
+                    {review.comment ? <Text style={styles.reviewComment}>{review.comment}</Text> : null}
+                    <Text style={styles.reviewDate}>{new Date(review.createdAt).toLocaleDateString("vi-VN")}</Text>
+                  </View>
+                ))}
+                {reviewsQuery.hasNextPage ? (
+                  <Pressable style={styles.moreButton} disabled={reviewsQuery.isFetchingNextPage} onPress={() => void reviewsQuery.fetchNextPage()}>
+                    {reviewsQuery.isFetchingNextPage ? <ActivityIndicator color="#0F8A43" /> : <Text style={styles.moreText}>Xem thêm đánh giá</Text>}
+                  </Pressable>
+                ) : null}
+              </>
+            )}
+          </View>
         </ScrollView>
       )}
 
@@ -852,4 +923,34 @@ const styles = StyleSheet.create({
   },
   disabledBtn: { opacity: 0.65 },
   modalConfirmText: { fontSize: 15, fontWeight: "800", color: "#FFFFFF" },
+  reviewsSection: { padding: 16, gap: 10 },
+  reviewsHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 12,
+  },
+  reviewSummary: { fontSize: 12, color: "#64748B", marginTop: 3 },
+  writeReview: { fontSize: 13, fontWeight: "800", color: "#0F8A43" },
+  reviewCard: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#DCE5DF",
+    borderRadius: 12,
+    padding: 12,
+    gap: 5,
+  },
+  reviewTop: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  reviewerName: { flex: 1, fontSize: 14, fontWeight: "800", color: "#14201A" },
+  reviewStars: { fontSize: 13, color: "#F59E0B" },
+  reviewComment: { fontSize: 13, lineHeight: 19, color: "#334155" },
+  reviewDate: { fontSize: 11, color: "#94A3B8" },
+  moreButton: {
+    borderWidth: 1,
+    borderColor: "#0F8A43",
+    borderRadius: 9,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  moreText: { color: "#0F8A43", fontWeight: "800" },
 });

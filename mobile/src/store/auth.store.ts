@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { fetchMeApi, logoutApi } from "@/features/auth/auth.api";
 import { configureApiAuth } from "@/services/api";
 import { disconnectSocket, syncSocketToken } from "@/services/socket";
+import { unregisterCurrentPushToken } from "@/utils/notifications";
 import {
   clearTokens,
   getAccessToken,
@@ -17,6 +18,7 @@ interface AuthState {
   isHydrating: boolean;
   hydrate: () => Promise<void>;
   setSession: (user: AuthUser, tokens: AuthTokens) => Promise<void>;
+  updateUser: (user: AuthUser) => void;
   updateTokens: (tokens: AuthTokens) => Promise<void>;
   clearSession: () => Promise<void>;
   logout: () => Promise<void>;
@@ -68,6 +70,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
     syncSocketToken(tokens.accessToken);
   },
+  updateUser: (user) => {
+    set({ user });
+  },
   updateTokens: async (tokens) => {
     await saveTokens(tokens);
     set({
@@ -89,6 +94,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   logout: async () => {
     const currentRefreshToken = get().refreshToken;
     try {
+      await unregisterCurrentPushToken();
       await logoutApi(currentRefreshToken);
     } catch {
       // Luôn xóa phiên cục bộ nếu mạng lỗi hoặc token đã bị thu hồi.

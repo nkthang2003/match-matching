@@ -3,6 +3,7 @@ import app from "./app";
 import { env } from "./config/env";
 import { initSocketServer } from "./config/socket";
 import { startExpireHoldsJob } from "./jobs/expire-holds.job";
+import { startScheduleRemindersJob } from "./jobs/send-schedule-reminders.job";
 import { registerChatSocketHandlers } from "./modules/chat/chat.socket";
 
 const httpServer = http.createServer(app);
@@ -22,4 +23,5 @@ io.on("connection", (socket) => {
 httpServer.listen(env.PORT, "0.0.0.0", () => {
   console.log(`API running at http://localhost:${env.PORT}/api/v1/health`);
   startExpireHoldsJob();
+  startScheduleRemindersJob();
 });

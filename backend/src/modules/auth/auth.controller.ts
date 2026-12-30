@@ -5,6 +5,7 @@ import type {
   LogoutInput,
   RefreshTokenInput,
   RegisterInput,
+  UpdateProfileInput,
 } from "./auth.schema";
 import * as authService from "./auth.service";
 
@@ -35,5 +36,16 @@ export async function meController(req: Request, res: Response) {
     throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
   }
   const user = await authService.getMe(req.user.id);
+  res.status(200).json({ user });
+}
+
+export async function updateProfileController(req: Request, res: Response) {
+  if (!req.user) {
+    throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  }
+  const user = await authService.updateProfile(
+    req.user.id,
+    req.body as UpdateProfileInput,
+  );
   res.status(200).json({ user });
 }

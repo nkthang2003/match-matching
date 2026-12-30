@@ -4,12 +4,17 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
+import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { connectSocket, disconnectSocket } from "@/services/socket";
 import { useAuthStore } from "@/store/auth.store";
+import {
+  notificationResponseUrl,
+  registerPushTokenIfPermissionGranted,
+} from "@/utils/notifications";
 import type { NotificationItem } from "@/types/api";
 
 function AppCoordinator({ children }: { children: React.ReactNode }) {
@@ -40,6 +45,8 @@ function AppCoordinator({ children }: { children: React.ReactNode }) {
       void queryClient.invalidateQueries({
         queryKey: ["notifications", "unread-count"],
       });
+      void queryClient.invalidateQueries({ queryKey: ["matches"] });
+      void queryClient.invalidateQueries({ queryKey: ["pickup"] });
     };
 
     socket.on("notification:new", onNotificationNew);
@@ -48,6 +55,30 @@ function AppCoordinator({ children }: { children: React.ReactNode }) {
       socket.off("notification:new", onNotificationNew);
     };
   }, [accessToken, user, queryClient]);
+
+  // Không xin quyền lúc khởi động. Chỉ đồng bộ token nếu người dùng đã cấp quyền trước đó.
+  useEffect(() => {
+    if (!accessToken || !user) return;
+    void registerPushTokenIfPermissionGranted();
+  }, [accessToken, user]);
+
+  // Một listener xử lý notification tap khi app đang chạy và cold start.
+  useEffect(() => {
+    if (!accessToken || !user || Platform.OS === "web") return;
+    const navigateFromResponse = (response: Notifications.NotificationResponse) => {
+      const url = notificationResponseUrl(response);
+      if (url) router.push(url as never);
+    };
+    const subscription = Notifications.addNotificationResponseReceivedListener(
+      navigateFromResponse,
+    );
+    const coldStartResponse = Notifications.getLastNotificationResponse();
+    if (coldStartResponse) {
+      navigateFromResponse(coldStartResponse);
+      Notifications.clearLastNotificationResponse();
+    }
+    return () => subscription.remove();
+  }, [accessToken, user, router]);
 
   // Điều hướng dựa trên trạng thái đăng nhập sau khi đọc xong token
   useEffect(() => {
@@ -106,6 +137,18 @@ export default function RootLayout() {
               name="booking/[id]"
               options={{ headerShown: true, title: "Chi tiết đơn đặt sân" }}
             />
+            <Stack.Screen
+              name="calendar/index"
+              options={{ headerShown: true, title: "Lịch của tôi" }}
+            />
+            <Stack.Screen name="reviews/create" options={{ headerShown: true, title: "Tạo đánh giá" }} />
+            <Stack.Screen name="profile/edit" options={{ headerShown: true, title: "Thông tin hồ sơ" }} />
+            <Stack.Screen name="profile/reliability" options={{ headerShown: true, title: "Lịch sử điểm uy tín" }} />
+            <Stack.Screen name="teams/index" options={{ headerShown: true, title: "Đội bóng của tôi" }} />
+            <Stack.Screen name="teams/create" options={{ headerShown: true, title: "Tạo đội bóng" }} />
+            <Stack.Screen name="teams/[id]" options={{ headerShown: true, title: "Chi tiết đội" }} />
+            <Stack.Screen name="chat/[roomId]" options={{ headerShown: true, title: "Phòng chat" }} />
+            <Stack.Screen name="owner/check-in" options={{ headerShown: true, title: "Check-in đơn đặt sân" }} />
           </Stack>
         </AppCoordinator>
       </QueryClientProvider>

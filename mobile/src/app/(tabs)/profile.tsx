@@ -12,7 +12,7 @@ import {
 import { useAuthStore } from "@/store/auth.store";
 
 const ROLE_LABELS: Record<string, string> = {
-  PLAYER: "Cầu thủ",
+  USER: "Cầu thủ",
   OWNER: "Chủ cụm sân",
   ADMIN: "Quản trị viên",
 };
@@ -63,7 +63,14 @@ export default function ProfileTabScreen() {
       </View>
 
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Thông tin cá nhân</Text>
+        <View style={styles.sectionHeadingRow}>
+          <Text style={[styles.sectionTitle, styles.sectionHeadingTitle]}>
+            Thông tin cá nhân
+          </Text>
+          <Pressable onPress={() => router.push("/profile/edit")} hitSlop={8}>
+            <Text style={styles.editLink}>Xem hồ sơ</Text>
+          </Pressable>
+        </View>
         <View style={styles.row}>
           <Text style={styles.rowLabel}>Số điện thoại</Text>
           <Text style={styles.rowValue}>{user?.phone ?? "Chưa cập nhật"}</Text>
@@ -104,18 +111,26 @@ export default function ProfileTabScreen() {
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Lối tắt</Text>
-        {["Đơn đặt sân của tôi", "Đội bóng của tôi", "Lịch sử điểm uy tín"].map(
+        {["Lịch của tôi", "Đơn đặt sân của tôi", "Đội bóng của tôi", "Lịch sử điểm uy tín"].map(
           (label, idx) => (
             <View key={label}>
               {idx > 0 ? <View style={styles.divider} /> : null}
               <Pressable
                 style={styles.menuRow}
                 onPress={() => {
-                  if (label === "Đơn đặt sân của tôi") {
-                    router.push("/bookings");
+                  if (label === "Lịch của tôi") {
+                    router.push("/calendar/index" as never);
                     return;
                   }
-                  Alert.alert(label, "Sẽ nối màn chi tiết ở chặng tiếp theo.");
+                  if (label === "Đơn đặt sân của tôi") {
+                    router.push("/bookings/index");
+                    return;
+                  }
+                  if (label === "Đội bóng của tôi") {
+                    router.push("/teams/index");
+                    return;
+                  }
+                  router.push("/profile/reliability");
                 }}
               >
                 <Text style={styles.menuText}>{label}</Text>
@@ -125,6 +140,22 @@ export default function ProfileTabScreen() {
           ),
         )}
       </View>
+
+      {(user?.role === "OWNER" || user?.role === "ADMIN") ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Quản lý chủ sân</Text>
+          <Pressable
+            style={styles.menuRow}
+            onPress={() => router.push("/owner/check-in")}
+          >
+            <View style={styles.ownerMenuText}>
+              <Text style={styles.menuText}>Check-in đơn đặt sân</Text>
+              <Text style={styles.ownerHint}>Nhập bookingCode hoặc qrToken của khách</Text>
+            </View>
+            <Text style={styles.chevron}>›</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <Pressable
         style={[styles.logoutBtn, loggingOut && styles.logoutDisabled]}
@@ -183,12 +214,21 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#DCE5DF",
   },
+  sectionHeadingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    marginBottom: 8,
+  },
+  sectionHeadingTitle: { marginBottom: 0 },
   sectionTitle: {
     fontSize: 13,
     fontWeight: "700",
     color: "#64748B",
     marginBottom: 8,
   },
+  editLink: { fontSize: 13, fontWeight: "700", color: "#0F8A43" },
   row: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -213,6 +253,8 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   menuText: { fontSize: 14, fontWeight: "600", color: "#14201A" },
+  ownerMenuText: { flex: 1, gap: 3 },
+  ownerHint: { fontSize: 12, color: "#64748B" },
   chevron: { fontSize: 20, color: "#94A3B8" },
   logoutBtn: {
     backgroundColor: "#FFFFFF",

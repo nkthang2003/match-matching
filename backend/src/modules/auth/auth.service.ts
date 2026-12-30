@@ -8,7 +8,11 @@ import {
   signRefreshToken,
   verifyRefreshToken,
 } from "../../utils/jwt";
-import type { LoginInput, RegisterInput } from "./auth.schema";
+import type {
+  LoginInput,
+  RegisterInput,
+  UpdateProfileInput,
+} from "./auth.schema";
 
 const SALT_ROUNDS = 10;
 
@@ -221,6 +225,82 @@ export async function logout(rawRefreshToken: string) {
     },
     data: { revokedAt: new Date() },
   });
+}
+
+export async function updateProfile(
+  userId: string,
+  input: UpdateProfileInput,
+) {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          ...(input.fullName !== undefined
+            ? { fullName: input.fullName }
+            : {}),
+          ...(input.phone !== undefined ? { phone: input.phone } : {}),
+        },
+      });
+
+      if (
+        input.skillLevel !== undefined ||
+        input.preferredPositions !== undefined
+      ) {
+        await tx.playerProfile.upsert({
+          where: { userId },
+          create: {
+            userId,
+            ...(input.skillLevel !== undefined
+              ? { skillLevel: input.skillLevel }
+              : {}),
+            ...(input.preferredPositions !== undefined
+              ? { preferredPositions: input.preferredPositions }
+              : {}),
+          },
+          update: {
+            ...(input.skillLevel !== undefined
+              ? { skillLevel: input.skillLevel }
+              : {}),
+            ...(input.preferredPositions !== undefined
+              ? { preferredPositions: input.preferredPositions }
+              : {}),
+          },
+        });
+      }
+
+      return tx.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: {
+          ...publicUserSelect,
+          _count: {
+            select: {
+              captainedTeams: true,
+              ownedComplexes: true,
+            },
+          },
+        },
+      });
+    });
+  } catch (err) {
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2002"
+    ) {
+      throw new AppError(
+        409,
+        getDuplicateFieldMessage(err),
+        "CONFLICT",
+      );
+    }
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2025"
+    ) {
+      throw new AppError(404, "Không tìm thấy người dùng", "NOT_FOUND");
+    }
+    throw err;
+  }
 }
 
 export async function getMe(userId: string) {

@@ -1,6 +1,10 @@
 import type { Request, Response } from "express";
 import { AppError } from "../../utils/app-error";
-import type { ListNotificationsQuery } from "./notifications.schema";
+import type {
+  ListNotificationsQuery,
+  RegisterDeviceTokenInput,
+  UnregisterDeviceTokenInput,
+} from "./notifications.schema";
 import * as notificationsService from "./notifications.service";
 
 export async function listMyNotificationsController(
@@ -44,4 +48,21 @@ export async function markAllNotificationsReadController(
     req.user.id,
   );
   res.status(200).json(result);
+}
+
+export async function registerDeviceTokenController(req: Request, res: Response) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const input = res.locals.validated.body as RegisterDeviceTokenInput;
+  const result = await notificationsService.registerDeviceToken(req.user.id, input);
+  res.status(200).json(result);
+}
+
+export async function unregisterDeviceTokenController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const input = res.locals.validated.body as UnregisterDeviceTokenInput;
+  await notificationsService.unregisterDeviceToken(req.user.id, input);
+  res.status(204).send();
 }

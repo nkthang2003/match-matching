@@ -549,7 +549,7 @@ export default function BookingDetailScreen() {
 
           <Pressable
             style={styles.allBookingsLink}
-            onPress={() => router.push("/bookings")}
+            onPress={() => router.push("/bookings/index")}
           >
             <Text style={styles.allBookingsText}>
               Xem tất cả đơn đặt sân của tôi

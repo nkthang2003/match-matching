@@ -7,12 +7,14 @@ import {
   meController,
   refreshController,
   registerController,
+  updateProfileController,
 } from "./auth.controller";
 import {
   loginSchema,
   logoutSchema,
   refreshTokenSchema,
   registerSchema,
+  updateProfileSchema,
 } from "./auth.schema";
 
 export const authRouter = Router();
@@ -30,3 +32,9 @@ authRouter.post(
 );
 authRouter.post("/logout", validate({ body: logoutSchema }), logoutController);
 authRouter.get("/me", requireAuth, meController);
+authRouter.patch(
+  "/me",
+  requireAuth,
+  validate({ body: updateProfileSchema }),
+  updateProfileController,
+);

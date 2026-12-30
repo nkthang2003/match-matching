@@ -98,6 +98,19 @@ export default function MyBookingsScreen() {
             <Text style={styles.holdHint}>
               Hết hạn: {formatVnTime(item.holdExpiresAt)}
             </Text>
+          ) : item.status === "CHECKED_IN" || item.status === "COMPLETED" ? (
+            <Pressable
+              style={styles.reviewButton}
+              onPress={(event) => {
+                event.stopPropagation();
+                router.push({
+                  pathname: "/reviews/create",
+                  params: { bookingId: item.id },
+                });
+              }}
+            >
+              <Text style={styles.reviewButtonText}>Đánh giá</Text>
+            </Pressable>
           ) : (
             <Text style={styles.viewDetail}>Xem chi tiết ›</Text>
           )}
@@ -233,6 +246,13 @@ const styles = StyleSheet.create({
   price: { fontSize: 15, fontWeight: "800", color: "#0F8A43" },
   holdHint: { fontSize: 12, fontWeight: "700", color: "#B45309" },
   viewDetail: { fontSize: 13, fontWeight: "600", color: "#0F8A43" },
+  reviewButton: {
+    backgroundColor: "#E6F5EC",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  reviewButtonText: { fontSize: 12, fontWeight: "800", color: "#0F8A43" },
   center: {
     flex: 1,
     alignItems: "center",

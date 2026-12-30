@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -15,6 +17,7 @@ import {
   markNotificationReadApi,
   type NotificationItem,
 } from "@/features/notifications/notifications.api";
+import { getApiErrorMessage } from "@/services/api";
 
 function formatVnDateTime(iso: string): string {
   const d = new Date(iso);
@@ -25,9 +28,22 @@ function formatVnDateTime(iso: string): string {
   )}/${d.getFullYear()}`;
 }
 
+function dataString(
+  data: NotificationItem["data"],
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const value = data?.[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return undefined;
+}
+
 export default function NotificationsTabScreen() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<"all" | "unread">("all");
+  const [openingId, setOpeningId] = useState<string | null>(null);
 
   const { data, isLoading, isRefetching, error, refetch } = useQuery({
     queryKey: ["notifications", "list", { filter }],
@@ -51,20 +67,98 @@ export default function NotificationsTabScreen() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["notifications"] });
     },
+    onError: (mutationError) => {
+      Alert.alert(
+        "Không thể đánh dấu đã đọc",
+        getApiErrorMessage(
+          mutationError,
+          "Vui lòng kiểm tra kết nối và thử lại.",
+        ),
+      );
+    },
   });
 
   const items: NotificationItem[] = data?.items ?? [];
   const unreadCount = data?.unreadCount ?? 0;
 
+  function openNotificationDestination(item: NotificationItem): boolean {
+    const type = item.type.toUpperCase();
+    const chatRoomId = dataString(item.data, "chatRoomId", "roomId");
+    const pickupPostId = dataString(item.data, "pickupPostId", "pickupId");
+    const bookingId = dataString(item.data, "bookingId");
+    const matchId = dataString(item.data, "matchId");
+
+    if (type.includes("CHAT") && chatRoomId) {
+      router.navigate({ pathname: "/chat/[roomId]", params: { roomId: chatRoomId } });
+      return true;
+    }
+    if (type.includes("PICKUP") && pickupPostId) {
+      router.navigate({ pathname: "/pickup/[id]", params: { id: pickupPostId } });
+      return true;
+    }
+    if (
+      (type.includes("BOOKING") || type.includes("PAYMENT")) &&
+      bookingId
+    ) {
+      router.navigate({ pathname: "/booking/[id]", params: { id: bookingId } });
+      return true;
+    }
+    if (type.includes("MATCH") && matchId) {
+      router.navigate({ pathname: "/matches/[id]", params: { id: matchId } });
+      return true;
+    }
+
+    // Keep deep links useful for new backend types that reuse existing data keys.
+    if (chatRoomId) {
+      router.navigate({ pathname: "/chat/[roomId]", params: { roomId: chatRoomId } });
+      return true;
+    }
+    if (pickupPostId) {
+      router.navigate({ pathname: "/pickup/[id]", params: { id: pickupPostId } });
+      return true;
+    }
+    if (bookingId) {
+      router.navigate({ pathname: "/booking/[id]", params: { id: bookingId } });
+      return true;
+    }
+    if (matchId) {
+      router.navigate({ pathname: "/matches/[id]", params: { id: matchId } });
+      return true;
+    }
+    return false;
+  }
+
+  async function handleNotificationPress(item: NotificationItem) {
+    if (openingId) return;
+    setOpeningId(item.id);
+    if (!item.isRead) {
+      try {
+        await markReadMutation.mutateAsync(item.id);
+      } catch (mutationError) {
+        Alert.alert(
+          "Chưa thể đánh dấu đã đọc",
+          getApiErrorMessage(
+            mutationError,
+            "Nội dung vẫn được mở. Hãy thử lại khi có kết nối mạng.",
+          ),
+        );
+      }
+    }
+    openNotificationDestination(item);
+    setOpeningId(null);
+  }
+
   function renderItem({ item }: { item: NotificationItem }) {
+    const isOpening = openingId === item.id;
     return (
       <Pressable
-        style={[styles.card, !item.isRead && styles.cardUnread]}
-        onPress={() => {
-          if (!item.isRead && !markReadMutation.isPending) {
-            markReadMutation.mutate(item.id);
-          }
-        }}
+        style={({ pressed }) => [
+          styles.card,
+          !item.isRead && styles.cardUnread,
+          pressed && styles.cardPressed,
+        ]}
+        disabled={openingId !== null}
+        onPress={() => void handleNotificationPress(item)}
       >
         <View style={styles.cardTop}>
           <View style={styles.titleRow}>
@@ -75,6 +169,9 @@ export default function NotificationsTabScreen() {
             >
               {item.title}
             </Text>
+            {isOpening ? (
+              <ActivityIndicator size="small" color="#0F8A43" />
+            ) : null}
           </View>
           <Text style={styles.time}>{formatVnDateTime(item.createdAt)}</Text>
         </View>
@@ -89,6 +186,7 @@ export default function NotificationsTabScreen() {
         <View style={styles.filterGroup}>
           <Pressable
             style={[styles.chip, filter === "all" && styles.chipActive]}
+            disabled={openingId !== null}
             onPress={() => setFilter("all")}
           >
             <Text
@@ -102,6 +200,7 @@ export default function NotificationsTabScreen() {
           </Pressable>
           <Pressable
             style={[styles.chip, filter === "unread" && styles.chipActive]}
+            disabled={openingId !== null}
             onPress={() => setFilter("unread")}
           >
             <Text
@@ -118,10 +217,12 @@ export default function NotificationsTabScreen() {
         <Pressable
           style={[
             styles.readAllBtn,
-            (unreadCount === 0 || markAllMutation.isPending) &&
+            (unreadCount === 0 || markAllMutation.isPending || openingId) &&
               styles.readAllDisabled,
           ]}
-          disabled={unreadCount === 0 || markAllMutation.isPending}
+          disabled={
+            unreadCount === 0 || markAllMutation.isPending || openingId !== null
+          }
           onPress={() => markAllMutation.mutate()}
         >
           <Text style={styles.readAllText}>
@@ -133,10 +234,16 @@ export default function NotificationsTabScreen() {
       {isLoading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color="#0F8A43" />
+          <Text style={styles.stateText}>Đang tải thông báo...</Text>
         </View>
       ) : error ? (
         <View style={styles.center}>
-          <Text style={styles.errorText}>Không tải được thông báo.</Text>
+          <Text style={styles.errorText}>
+            {getApiErrorMessage(
+              error,
+              "Không tải được thông báo. Vui lòng kiểm tra kết nối mạng.",
+            )}
+          </Text>
           <Pressable style={styles.retryBtn} onPress={() => void refetch()}>
             <Text style={styles.retryText}>Thử lại</Text>
           </Pressable>
@@ -158,11 +265,16 @@ export default function NotificationsTabScreen() {
             />
           }
           ListEmptyComponent={
-            <Text style={styles.emptyText}>
-              {filter === "unread"
-                ? "Bạn đã đọc hết thông báo."
-                : "Chưa có thông báo nào."}
-            </Text>
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>
+                {filter === "unread"
+                  ? "Bạn đã đọc hết thông báo"
+                  : "Chưa có thông báo"}
+              </Text>
+              <Text style={styles.emptyText}>
+                Thông báo về đơn sân, kèo đấu và tin nhắn sẽ xuất hiện tại đây.
+              </Text>
+            </View>
           }
         />
       )}
@@ -209,10 +321,8 @@ const styles = StyleSheet.create({
     borderColor: "#DCE5DF",
     gap: 6,
   },
-  cardUnread: {
-    backgroundColor: "#F0FDF4",
-    borderColor: "#86EFAC",
-  },
+  cardUnread: { backgroundColor: "#F0FDF4", borderColor: "#86EFAC" },
+  cardPressed: { opacity: 0.72 },
   cardTop: { gap: 4 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   unreadDot: {
@@ -232,7 +342,8 @@ const styles = StyleSheet.create({
     padding: 24,
     gap: 12,
   },
-  errorText: { fontSize: 14, color: "#C93636" },
+  stateText: { fontSize: 14, color: "#64748B" },
+  errorText: { fontSize: 14, color: "#C93636", textAlign: "center" },
   retryBtn: {
     backgroundColor: "#0F8A43",
     paddingHorizontal: 16,
@@ -240,5 +351,12 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   retryText: { color: "#FFFFFF", fontWeight: "700" },
-  emptyText: { fontSize: 14, color: "#5A6B62" },
+  emptyState: { alignItems: "center", gap: 5, paddingHorizontal: 24 },
+  emptyTitle: { fontSize: 15, fontWeight: "700", color: "#334155" },
+  emptyText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: "#64748B",
+    textAlign: "center",
+  },
 });

@@ -41,3 +41,18 @@ export async function markNotificationReadApi(
 export async function markAllNotificationsReadApi(): Promise<void> {
   await api.patch("/notifications/read-all");
 }
+
+export async function registerDeviceTokenApi(
+  expoPushToken: string,
+  platform: "ios" | "android",
+): Promise<void> {
+  await api.post("/notifications/device-tokens", { expoPushToken, platform });
+}
+
+export async function unregisterDeviceTokenApi(
+  expoPushToken: string,
+): Promise<void> {
+  await api.delete("/notifications/device-tokens", {
+    data: { expoPushToken },
+  });
+}

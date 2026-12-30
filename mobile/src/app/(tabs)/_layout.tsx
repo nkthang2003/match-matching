@@ -48,6 +48,20 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="matches"
+        options={{
+          title: "Kèo đấu",
+          tabBarIcon: ({ focused }) => <TabIcon glyph="⚽" focused={focused} />,
+        }}
+      />
+      <Tabs.Screen
+        name="chat"
+        options={{
+          title: "Chat",
+          tabBarIcon: ({ focused }) => <TabIcon glyph="💬" focused={focused} />,
+        }}
+      />
+      <Tabs.Screen
         name="notifications"
         options={{
           title: "Thông báo",
