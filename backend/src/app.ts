@@ -5,6 +5,8 @@ import morgan from "morgan";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middlewares/error.middleware";
 import { authRouter } from "./modules/auth/auth.routes";
+import { bookingsRouter } from "./modules/bookings/bookings.routes";
+import { complexesRouter } from "./modules/complexes/complexes.routes";
 
 const app = express();
 
@@ -27,6 +29,8 @@ app.get("/api/v1/health", (_req: Request, res: Response) => {
 });
 
 app.use("/api/v1/auth", authRouter);
+app.use("/api/v1/complexes", complexesRouter);
+app.use("/api/v1/bookings", bookingsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
