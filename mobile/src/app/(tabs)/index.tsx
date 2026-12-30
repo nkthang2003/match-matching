@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -27,6 +27,7 @@ const DISTRICTS = [
 ];
 
 export default function ComplexesTabScreen() {
+  const router = useRouter();
   const [district, setDistrict] = useState("Tất cả");
   const [searchInput, setSearchInput] = useState("");
   const [keyword, setKeyword] = useState("");
@@ -54,10 +55,10 @@ export default function ComplexesTabScreen() {
       <Pressable
         style={styles.card}
         onPress={() =>
-          Alert.alert(
-            item.name,
-            "Sẵn sàng nối màn chi tiết cụm sân & bảng lịch trống ở bước tiếp theo.",
-          )
+          router.push({
+            pathname: "/complex/[id]",
+            params: { id: item.id },
+          })
         }
       >
         <View style={styles.cardHeader}>

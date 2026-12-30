@@ -94,6 +94,18 @@ export default function RootLayout() {
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(auth)" />
             <Stack.Screen name="(tabs)" />
+            <Stack.Screen
+              name="complex/[id]"
+              options={{ headerShown: true, title: "Chi tiết cụm sân" }}
+            />
+            <Stack.Screen
+              name="bookings/index"
+              options={{ headerShown: true, title: "Đơn đặt sân của tôi" }}
+            />
+            <Stack.Screen
+              name="booking/[id]"
+              options={{ headerShown: true, title: "Chi tiết đơn đặt sân" }}
+            />
           </Stack>
         </AppCoordinator>
       </QueryClientProvider>

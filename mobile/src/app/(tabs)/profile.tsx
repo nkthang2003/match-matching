@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
@@ -17,6 +18,7 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export default function ProfileTabScreen() {
+  const router = useRouter();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -108,9 +110,13 @@ export default function ProfileTabScreen() {
               {idx > 0 ? <View style={styles.divider} /> : null}
               <Pressable
                 style={styles.menuRow}
-                onPress={() =>
-                  Alert.alert(label, "Sẽ nối màn chi tiết ở chặng tiếp theo.")
-                }
+                onPress={() => {
+                  if (label === "Đơn đặt sân của tôi") {
+                    router.push("/bookings");
+                    return;
+                  }
+                  Alert.alert(label, "Sẽ nối màn chi tiết ở chặng tiếp theo.");
+                }}
               >
                 <Text style={styles.menuText}>{label}</Text>
                 <Text style={styles.chevron}>›</Text>
