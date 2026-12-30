@@ -1,3 +1,10 @@
+import {
+  createNotificationInTx,
+  createNotificationsInTx,
+  emitNotification,
+  emitNotifications,
+} from "../notifications/notifications.emitter";
+
 import crypto from "crypto";
 import {
   ApprovalStatus,
@@ -844,17 +851,15 @@ export async function confirmMockPayment(
         },
       });
 
-      await tx.notification.create({
-        data: {
-          userId: booking.userId,
-          type: "PAYMENT_REFUNDED",
-          title: "Giao dịch đã được đánh dấu hoàn tiền",
-          body: `Đơn ${booking.bookingCode} đã hết hạn hoặc bị hủy trước khi thanh toán hoàn tất.`,
-          data: { bookingId: booking.id, paymentId: payment.id },
-        },
+      const notification = await createNotificationInTx(tx, {
+        userId: booking.userId,
+        type: "PAYMENT_REFUNDED",
+        title: "Giao dịch đã được đánh dấu hoàn tiền",
+        body: `Đơn ${booking.bookingCode} đã hết hạn hoặc bị hủy trước khi thanh toán hoàn tất.`,
+        data: { bookingId: booking.id, paymentId: payment.id },
       });
 
-      return { kind: "AUTO_REFUNDED" as const };
+      return { kind: "AUTO_REFUNDED" as const, notification };
     }
 
     const confirmedPayment = await tx.payment.update({
@@ -900,24 +905,22 @@ export async function confirmMockPayment(
       data: { status: BookingSlotStatus.CONFIRMED },
     });
 
-    await tx.notification.createMany({
-      data: [
-        {
-          userId: booking.userId,
-          type: "BOOKING_CONFIRMED",
-          title: "Đặt sân thành công",
-          body: `Đơn ${booking.bookingCode} tại ${booking.pitch.name} - ${booking.pitch.complex.name} đã được xác nhận.`,
-          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
-        },
-        {
-          userId: booking.pitch.complex.ownerId,
-          type: "NEW_BOOKING",
-          title: "Có đơn đặt sân mới",
-          body: `Đơn ${booking.bookingCode} (${booking.pitch.name}) vừa thanh toán cọc ${confirmedPayment.amount.toLocaleString("vi-VN")}đ.`,
-          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
-        },
-      ],
-    });
+    const notifications = await createNotificationsInTx(tx, [
+      {
+        userId: booking.userId,
+        type: "BOOKING_CONFIRMED",
+        title: "Đặt sân thành công",
+        body: `Đơn ${booking.bookingCode} tại ${booking.pitch.name} - ${booking.pitch.complex.name} đã được xác nhận.`,
+        data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+      },
+      {
+        userId: booking.pitch.complex.ownerId,
+        type: "NEW_BOOKING",
+        title: "Có đơn đặt sân mới",
+        body: `Đơn ${booking.bookingCode} (${booking.pitch.name}) vừa thanh toán cọc ${confirmedPayment.amount.toLocaleString("vi-VN")}đ.`,
+        data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+      },
+    ]);
 
     const refreshedBooking = await tx.booking.findUniqueOrThrow({
       where: { id: booking.id },
@@ -942,15 +945,21 @@ export async function confirmMockPayment(
       kind: "SUCCEEDED" as const,
       payment: confirmedPayment,
       booking: refreshedBooking,
+      notifications,
     };
   });
 
   if (result.kind === "AUTO_REFUNDED") {
+    emitNotification(result.notification);
     throw new AppError(
       409,
       "Đơn giữ chỗ đã hết hạn hoặc bị hủy trước khi thanh toán xong. Giao dịch đã được tự động đánh dấu hoàn tiền.",
       "HOLD_EXPIRED_REFUNDED",
     );
+  }
+
+  if (result.kind === "SUCCEEDED") {
+    emitNotifications(result.notifications);
   }
 
   return {

@@ -1,3 +1,7 @@
+import {
+  createNotificationInTx,
+  emitNotification,
+} from "../notifications/notifications.emitter";
 import { Prisma, TeamRole, UserRole, UserStatus } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/app-error";
@@ -237,7 +241,7 @@ export async function addTeamMember(
     );
   }
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const member = await tx.teamMember.create({
       data: {
         teamId: team.id,
@@ -249,18 +253,19 @@ export async function addTeamMember(
       },
     });
 
-    await tx.notification.create({
-      data: {
+    const notification = await createNotificationInTx(tx, {
         userId: targetUser.id,
         type: "TEAM_MEMBER_ADDED",
         title: "Bạn đã được thêm vào đội bóng",
         body: `Đội trưởng đã thêm bạn vào đội ${team.name}.`,
         data: { teamId: team.id },
-      },
     });
 
-    return member;
+    return { member, notification };
   });
+
+  emitNotification(result.notification);
+  return result.member;
 }
 
 export async function removeTeamMember(

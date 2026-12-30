@@ -1,4 +1,10 @@
 import {
+  createNotificationInTx,
+  createNotificationsInTx,
+  emitNotification,
+  emitNotifications,
+} from "../notifications/notifications.emitter";
+import {
   AttendanceResponse,
   BookingSource,
   BookingStatus,
@@ -321,7 +327,7 @@ export async function getMatchById(matchId: string) {
 }
 
 export async function cancelMatch(matchId: string, requester: Requester) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "matches" WHERE id = ${matchId}::uuid FOR UPDATE
     `;
@@ -399,20 +405,22 @@ export async function cancelMatch(matchId: string, requester: Requester) {
       }
     }
 
-    if (recipientIds.size > 0) {
-      await tx.notification.createMany({
-        data: Array.from(recipientIds).map((userId) => ({
+    const notifications = await createNotificationsInTx(
+      tx,
+      Array.from(recipientIds).map((userId) => ({
           userId,
           type: "MATCH_CANCELLED",
           title: "Kèo đấu đã bị hủy",
           body: "Chủ kèo đã hủy trận đấu bạn tham gia/đăng ký.",
           data: { matchId: match.id },
         })),
-      });
-    }
+    );
 
-    return updated;
+    return { updated, notifications };
   });
+
+  emitNotifications(result.notifications);
+  return result.updated;
 }
 
 export async function createMatchRequest(
@@ -420,7 +428,7 @@ export async function createMatchRequest(
   requester: Requester,
   input: CreateMatchRequestInput,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
       select: {
@@ -522,18 +530,19 @@ export async function createMatchRequest(
           include: { team: { select: publicTeamSelect } },
         });
 
-    await tx.notification.create({
-      data: {
+    const notification = await createNotificationInTx(tx, {
         userId: match.creatorId,
         type: "MATCH_REQUEST_RECEIVED",
         title: "Có đội muốn cáp kèo",
         body: `Đội ${team.name} đã gửi lời mời cáp kèo với đội bạn.`,
         data: { matchId: match.id, requestId: requestRecord.id },
-      },
     });
 
-    return requestRecord;
+    return { requestRecord, notification };
   });
+
+  emitNotification(result.notification);
+  return result.requestRecord;
 }
 
 export async function listMatchRequests(matchId: string, requester: Requester) {
@@ -592,7 +601,7 @@ export async function acceptMatchRequest(
   requestId: string,
   requester: Requester,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "matches" WHERE id = ${matchId}::uuid FOR UPDATE
     `;
@@ -705,7 +714,10 @@ export async function acceptMatchRequest(
       })),
     ];
 
-    await tx.notification.createMany({ data: notifications });
+    const createdNotifications = await createNotificationsInTx(
+      tx,
+      notifications,
+    );
 
     const updatedMatch = await tx.match.findUniqueOrThrow({
       where: { id: match.id },
@@ -720,8 +732,13 @@ export async function acceptMatchRequest(
       acceptedRequestId: request.id,
       rejectedCount: otherPending.length,
       chatRoom,
+      notifications: createdNotifications,
     };
   });
+
+  emitNotifications(result.notifications);
+  const { notifications: _notifications, ...response } = result;
+  return response;
 }
 
 export async function rejectMatchRequest(
@@ -729,7 +746,7 @@ export async function rejectMatchRequest(
   requestId: string,
   requester: Requester,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
       select: { id: true, creatorId: true },
@@ -769,18 +786,19 @@ export async function rejectMatchRequest(
       data: { status: MatchRequestStatus.REJECTED },
     });
 
-    await tx.notification.create({
-      data: {
+    const notification = await createNotificationInTx(tx, {
         userId: request.team.captainId,
         type: "MATCH_REQUEST_REJECTED",
         title: "Lời mời cáp kèo bị từ chối",
         body: `Chủ kèo đã từ chối lời mời từ đội ${request.team.name}.`,
         data: { matchId, requestId: request.id },
-      },
     });
 
-    return updated;
+    return { updated, notification };
   });
+
+  emitNotification(result.notification);
+  return result.updated;
 }
 
 export async function withdrawMatchRequest(

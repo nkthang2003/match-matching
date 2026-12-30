@@ -1,4 +1,8 @@
 import {
+  createNotificationInTx,
+  emitNotification,
+} from "../notifications/notifications.emitter";
+import {
   BookingSource,
   BookingStatus,
   PickupApplicationStatus,
@@ -157,7 +161,7 @@ export async function createReview(
   }
 
   try {
-    const review = await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const created = await tx.review.create({
         data: {
           bookingId: booking.id,
@@ -172,14 +176,15 @@ export async function createReview(
         },
       });
 
+      let notification: Awaited<ReturnType<typeof createNotificationInTx>> | null =
+        null;
       const notifyUserId =
         input.targetType === ReviewTargetType.COMPLEX
           ? booking.pitch.complex.ownerId
           : input.targetId;
 
       if (notifyUserId !== reviewerId) {
-        await tx.notification.create({
-          data: {
+        notification = await createNotificationInTx(tx, {
             userId: notifyUserId,
             type:
               input.targetType === ReviewTargetType.COMPLEX
@@ -196,19 +201,20 @@ export async function createReview(
               targetType: input.targetType,
               targetId: input.targetId,
             },
-          },
         });
       }
 
-      return created;
+      return { review: created, notification };
     });
+
+    if (result.notification) emitNotification(result.notification);
 
     const summary = await getRatingSummary({
       targetType: input.targetType,
       targetId: input.targetId,
     });
 
-    return { review, summary };
+    return { review: result.review, summary };
   } catch (err) {
     if (
       err instanceof Prisma.PrismaClientKnownRequestError &&

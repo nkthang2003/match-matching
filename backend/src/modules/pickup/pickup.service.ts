@@ -1,4 +1,10 @@
 import {
+  createNotificationInTx,
+  createNotificationsInTx,
+  emitNotification,
+  emitNotifications,
+} from "../notifications/notifications.emitter";
+import {
   ChatRoomType,
   MatchStatus,
   MatchType,
@@ -357,7 +363,7 @@ export async function applyToPickupPost(
   userId: string,
   input: ApplyPickupInput,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // Khóa dòng pickup_posts để chống nhiều người vượt totalNeeded khi autoApprove = true
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "pickup_posts" WHERE id = ${postId}::uuid FOR UPDATE
@@ -515,7 +521,10 @@ export async function applyToPickupPost(
       });
     }
 
-    await tx.notification.createMany({ data: notifications });
+    const createdNotifications = await createNotificationsInTx(
+      tx,
+      notifications,
+    );
 
     return {
       application,
@@ -526,8 +535,13 @@ export async function applyToPickupPost(
         remainingSlots: Math.max(0, post.totalNeeded - nextApprovedCount),
         status: nextPostStatus,
       },
+      notifications: createdNotifications,
     };
   });
+
+  emitNotifications(result.notifications);
+  const { notifications: _notifications, ...response } = result;
+  return response;
 }
 
 export async function listPickupApplications(
@@ -581,7 +595,7 @@ export async function reviewPickupApplication(
   requester: Requester,
   input: ReviewPickupApplicationInput,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "pickup_posts" WHERE id = ${postId}::uuid FOR UPDATE
     `;
@@ -623,6 +637,7 @@ export async function reviewPickupApplication(
     let nextApprovedCount = post.approvedCount;
     let nextPostStatus = post.status;
     let updatedApp;
+    let notification: Awaited<ReturnType<typeof createNotificationInTx>>;
 
     if (input.action === "APPROVE") {
       if (
@@ -660,14 +675,12 @@ export async function reviewPickupApplication(
         include: { user: { select: publicUserSelect } },
       });
 
-      await tx.notification.create({
-        data: {
+      notification = await createNotificationInTx(tx, {
           userId: app.userId,
           type: "PICKUP_APPROVED",
           title: "Bạn đã được duyệt đá vãng lai",
           body: "Chủ kèo đã duyệt đơn đăng ký của bạn.",
           data: { pickupPostId: post.id, matchId: post.match.id },
-        },
       });
     } else if (input.action === "REJECT") {
       if (
@@ -698,14 +711,12 @@ export async function reviewPickupApplication(
         include: { user: { select: publicUserSelect } },
       });
 
-      await tx.notification.create({
-        data: {
+      notification = await createNotificationInTx(tx, {
           userId: app.userId,
           type: "PICKUP_REJECTED",
           title: "Đơn đăng ký vãng lai bị từ chối",
           body: "Chủ kèo đã từ chối hoặc gỡ slot đăng ký của bạn.",
           data: { pickupPostId: post.id, matchId: post.match.id },
-        },
       });
     } else {
       // NO_SHOW
@@ -746,8 +757,7 @@ export async function reviewPickupApplication(
         },
       });
 
-      await tx.notification.create({
-        data: {
+      notification = await createNotificationInTx(tx, {
           userId: app.userId,
           type: "PICKUP_NO_SHOW",
           title: "Ghi nhận vắng mặt trận vãng lai",
@@ -757,7 +767,6 @@ export async function reviewPickupApplication(
             matchId: post.match.id,
             reliabilityScore: nextScore,
           },
-        },
       });
     }
 
@@ -783,8 +792,13 @@ export async function reviewPickupApplication(
         remainingSlots: Math.max(0, post.totalNeeded - nextApprovedCount),
         status: nextPostStatus,
       },
+      notification,
     };
   });
+
+  emitNotification(result.notification);
+  const { notification: _notification, ...response } = result;
+  return response;
 }
 
 export async function cancelMyPickupApplication(
@@ -792,7 +806,7 @@ export async function cancelMyPickupApplication(
   applicationId: string,
   userId: string,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "pickup_posts" WHERE id = ${postId}::uuid FOR UPDATE
     `;
@@ -846,6 +860,8 @@ export async function cancelMyPickupApplication(
     let nextApprovedCount = post.approvedCount;
     let nextPostStatus = post.status;
     let promotedApplicationId: string | null = null;
+    let notification: Awaited<ReturnType<typeof createNotificationInTx>> | null =
+      null;
 
     if (wasApproved) {
       const decremented = Math.max(0, post.approvedCount - 1);
@@ -878,8 +894,7 @@ export async function cancelMyPickupApplication(
               ? PickupPostStatus.FULL
               : PickupPostStatus.OPEN;
 
-          await tx.notification.create({
-            data: {
+          notification = await createNotificationInTx(tx, {
               userId: nextWaitlisted.userId,
               type: "PICKUP_PROMOTED_FROM_WAITLIST",
               title: "Bạn đã được đôn vào slot chính",
@@ -889,7 +904,6 @@ export async function cancelMyPickupApplication(
                 applicationId: nextWaitlisted.id,
                 matchId: post.match.id,
               },
-            },
           });
         } else {
           nextApprovedCount = decremented;
@@ -931,6 +945,11 @@ export async function cancelMyPickupApplication(
         remainingSlots: Math.max(0, post.totalNeeded - nextApprovedCount),
         status: nextPostStatus,
       },
+      notification,
     };
   });
+
+  if (result.notification) emitNotification(result.notification);
+  const { notification: _notification, ...response } = result;
+  return response;
 }
