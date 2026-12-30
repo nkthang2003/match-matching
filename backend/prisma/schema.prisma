@@ -1,0 +1,597 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =========================================================
+// ENUMS
+// =========================================================
+
+enum UserRole {
+  USER
+  OWNER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum PlayerPosition {
+  GK
+  DF
+  MF
+  FW
+}
+
+enum SkillLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+  SEMI_PRO
+}
+
+enum PreferredFoot {
+  LEFT
+  RIGHT
+  BOTH
+}
+
+enum TeamRole {
+  CAPTAIN
+  MEMBER
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PitchSurface {
+  ARTIFICIAL_TURF
+  FUTSAL
+  NATURAL_GRASS
+}
+
+enum BookingSource {
+  ONLINE
+  WALK_IN
+  OWNER_BLOCK
+}
+
+enum BookingStatus {
+  HOLD
+  PENDING_CONFIRM
+  CONFIRMED
+  CHECKED_IN
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+enum BookingSlotStatus {
+  HOLD
+  PENDING_CONFIRM
+  CONFIRMED
+  CHECKED_IN
+  BLOCKED
+  RELEASED
+}
+
+enum PaymentProvider {
+  VIETQR
+  VNPAY
+  MOMO
+  MOCK
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum MatchType {
+  FRIENDLY
+  PICKUP
+  BOTH
+}
+
+enum CostSplitType {
+  SPLIT_50_50
+  SPLIT_60_40
+  HOST_PAYS
+  LOSER_PAYS
+  PER_PLAYER
+}
+
+enum MatchStatus {
+  OPEN
+  MATCHED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MatchRequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+enum PickupPostStatus {
+  OPEN
+  FULL
+  CLOSED
+}
+
+enum PickupApplicationStatus {
+  PENDING
+  APPROVED
+  WAITLISTED
+  REJECTED
+  CANCELLED
+  NO_SHOW
+}
+
+enum AttendanceResponse {
+  GOING
+  ABSENT
+  MAYBE
+}
+
+enum ChatRoomType {
+  FRIENDLY
+  PICKUP
+}
+
+enum ReviewTargetType {
+  COMPLEX
+  PLAYER
+}
+
+// =========================================================
+// 1. NGƯỜI DÙNG & ĐỘI BÓNG
+// =========================================================
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  phone        String?    @unique
+  passwordHash String     @map("password_hash")
+  fullName     String     @map("full_name")
+  avatarUrl    String?    @map("avatar_url")
+  role         UserRole   @default(USER)
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  refreshTokens      RefreshToken[]
+  deviceTokens       DeviceToken[]
+  playerProfile      PlayerProfile?
+  reliabilityLogs    ReliabilityLog[]
+  captainedTeams     Team[]              @relation("TeamCaptain")
+  teamMemberships    TeamMember[]
+  ownedComplexes     PitchComplex[]      @relation("ComplexOwner")
+  bookings           Booking[]
+  createdMatches     Match[]             @relation("MatchCreator")
+  pickupApplications PickupApplication[]
+  matchAttendances   MatchAttendance[]
+  sentMessages       ChatMessage[]
+  notifications      Notification[]
+  reviewsWritten     Review[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model DeviceToken {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  expoPushToken String   @unique @map("expo_push_token")
+  platform      String
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+model PlayerProfile {
+  userId             String           @id @map("user_id") @db.Uuid
+  preferredPositions PlayerPosition[] @default([]) @map("preferred_positions")
+  skillLevel         SkillLevel       @default(INTERMEDIATE) @map("skill_level")
+  preferredFoot      PreferredFoot    @default(RIGHT) @map("preferred_foot")
+  homeArea           String?          @map("home_area")
+  reliabilityScore   Int              @default(100) @map("reliability_score")
+  bio                String?
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("player_profiles")
+}
+
+model ReliabilityLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  bookingId String?  @map("booking_id") @db.Uuid
+  matchId   String?  @map("match_id") @db.Uuid
+  delta     Int
+  reason    String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  match   Match?   @relation(fields: [matchId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@map("reliability_logs")
+}
+
+model Team {
+  id          String     @id @default(uuid()) @db.Uuid
+  name        String
+  logoUrl     String?    @map("logo_url")
+  jerseyColor String?    @map("jersey_color")
+  skillLevel  SkillLevel @default(INTERMEDIATE) @map("skill_level")
+  area        String?
+  captainId   String     @map("captain_id") @db.Uuid
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  captain          User              @relation("TeamCaptain", fields: [captainId], references: [id], onDelete: Restrict)
+  members          TeamMember[]
+  hostedMatches    Match[]           @relation("HostTeam")
+  awayMatches      Match[]           @relation("OpponentTeam")
+  matchRequests    MatchRequest[]
+  matchAttendances MatchAttendance[]
+
+  @@index([captainId])
+  @@map("teams")
+}
+
+model TeamMember {
+  teamId   String   @map("team_id") @db.Uuid
+  userId   String   @map("user_id") @db.Uuid
+  role     TeamRole @default(MEMBER)
+  joinedAt DateTime @default(now()) @map("joined_at") @db.Timestamptz(6)
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+  @@map("team_members")
+}
+
+// =========================================================
+// 2. CỤM SÂN, SÂN GHÉP & ĐẶT SÂN
+// =========================================================
+
+model PitchComplex {
+  id             String         @id @default(uuid()) @db.Uuid
+  ownerId        String         @map("owner_id") @db.Uuid
+  name           String
+  description    String?
+  address        String
+  district       String
+  city           String         @default("TP. Hồ Chí Minh")
+  lat            Float
+  lng            Float
+  openTime       String         @default("06:00") @map("open_time")
+  closeTime      String         @default("23:00") @map("close_time")
+  amenities      Json           @default("[]")
+  imageUrls      String[]       @default([]) @map("image_urls")
+  approvalStatus ApprovalStatus @default(PENDING) @map("approval_status")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner   User    @relation("ComplexOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  pitches Pitch[]
+
+  @@index([ownerId])
+  @@index([district, approvalStatus])
+  @@map("pitch_complexes")
+}
+
+model Pitch {
+  id        String       @id @default(uuid()) @db.Uuid
+  complexId String       @map("complex_id") @db.Uuid
+  name      String
+  pitchType Int          @map("pitch_type") // 5, 7 hoặc 11
+  surface   PitchSurface @default(ARTIFICIAL_TURF)
+  isActive  Boolean      @default(true) @map("is_active")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  complex      PitchComplex       @relation(fields: [complexId], references: [id], onDelete: Cascade)
+  childLinks   PitchLink[]        @relation("ParentPitch")
+  parentLinks  PitchLink[]        @relation("ChildPitch")
+  pricingRules PitchPricingRule[]
+  bookings     Booking[]
+  bookingSlots BookingSlot[]
+
+  @@unique([complexId, name])
+  @@map("pitches")
+}
+
+// Khai báo sân ghép: vd 7A (parent) gồm 5A và 5B (child)
+model PitchLink {
+  parentPitchId String @map("parent_pitch_id") @db.Uuid
+  childPitchId  String @map("child_pitch_id") @db.Uuid
+
+  parentPitch Pitch @relation("ParentPitch", fields: [parentPitchId], references: [id], onDelete: Cascade)
+  childPitch  Pitch @relation("ChildPitch", fields: [childPitchId], references: [id], onDelete: Cascade)
+
+  @@id([parentPitchId, childPitchId])
+  @@map("pitch_links")
+}
+
+model PitchPricingRule {
+  id           String  @id @default(uuid()) @db.Uuid
+  pitchId      String  @map("pitch_id") @db.Uuid
+  dayOfWeek    Int[]   @map("day_of_week") // 0 = CN, 1 = T2 ... 6 = T7
+  startTime    String  @map("start_time") // Định dạng "HH:mm" theo giờ VN
+  endTime      String  @map("end_time")
+  pricePerHour Int     @map("price_per_hour")
+  label        String?
+
+  pitch Pitch @relation(fields: [pitchId], references: [id], onDelete: Cascade)
+
+  @@index([pitchId])
+  @@map("pitch_pricing_rules")
+}
+
+model Booking {
+  id            String        @id @default(uuid()) @db.Uuid
+  bookingCode   String        @unique @map("booking_code")
+  userId        String        @map("user_id") @db.Uuid
+  pitchId       String        @map("pitch_id") @db.Uuid
+  source        BookingSource @default(ONLINE)
+  startAt       DateTime      @map("start_at") @db.Timestamptz(6)
+  endAt         DateTime      @map("end_at") @db.Timestamptz(6)
+  totalAmount   Int           @map("total_amount")
+  depositAmount Int           @default(0) @map("deposit_amount")
+  status        BookingStatus @default(HOLD)
+  holdExpiresAt DateTime?     @map("hold_expires_at") @db.Timestamptz(6)
+  qrToken       String        @unique @map("qr_token")
+  guestName     String?       @map("guest_name")
+  guestPhone    String?       @map("guest_phone")
+  note          String?
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  pitch           Pitch            @relation(fields: [pitchId], references: [id], onDelete: Restrict)
+  slots           BookingSlot[]
+  payments        Payment[]
+  match           Match?
+  reliabilityLogs ReliabilityLog[]
+  reviews         Review[]
+
+  @@index([userId, createdAt])
+  @@index([pitchId, startAt, endAt])
+  @@index([status, holdExpiresAt])
+  @@map("bookings")
+}
+
+// Bảng giữ khóa thực tế cho cả sân đặt chính và các sân liên đới (sân ghép)
+model BookingSlot {
+  id            String            @id @default(uuid()) @db.Uuid
+  bookingId     String            @map("booking_id") @db.Uuid
+  pitchId       String            @map("pitch_id") @db.Uuid
+  startAt       DateTime          @map("start_at") @db.Timestamptz(6)
+  endAt         DateTime          @map("end_at") @db.Timestamptz(6)
+  status        BookingSlotStatus @default(HOLD)
+  isLinkedBlock Boolean           @default(false) @map("is_linked_block")
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  pitch   Pitch   @relation(fields: [pitchId], references: [id], onDelete: Restrict)
+
+  @@index([pitchId, startAt, endAt])
+  @@index([bookingId])
+  @@map("booking_slots")
+}
+
+model Payment {
+  id            String          @id @default(uuid()) @db.Uuid
+  bookingId     String          @map("booking_id") @db.Uuid
+  amount        Int
+  provider      PaymentProvider
+  providerTxnId String?         @unique @map("provider_txn_id")
+  status        PaymentStatus   @default(PENDING)
+  rawPayload    Json?           @map("raw_payload")
+  paidAt        DateTime?       @map("paid_at") @db.Timestamptz(6)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId])
+  @@map("payments")
+}
+
+// =========================================================
+// 3. CÁP KÈO, TUYỂN VÃNG LAI, CHAT & ĐÁNH GIÁ
+// =========================================================
+
+model Match {
+  id             String        @id @default(uuid()) @db.Uuid
+  bookingId      String?       @unique @map("booking_id") @db.Uuid
+  creatorId      String        @map("creator_id") @db.Uuid
+  hostTeamId     String?       @map("host_team_id") @db.Uuid
+  opponentTeamId String?       @map("opponent_team_id") @db.Uuid
+  matchType      MatchType     @map("match_type")
+  skillLevel     SkillLevel    @default(INTERMEDIATE) @map("skill_level")
+  jerseyColor    String?       @map("jersey_color")
+  costSplitType  CostSplitType @default(SPLIT_50_50) @map("cost_split_type")
+  status         MatchStatus   @default(OPEN)
+  description    String?
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  booking         Booking?          @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  creator         User              @relation("MatchCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  hostTeam        Team?             @relation("HostTeam", fields: [hostTeamId], references: [id], onDelete: SetNull)
+  opponentTeam    Team?             @relation("OpponentTeam", fields: [opponentTeamId], references: [id], onDelete: SetNull)
+  requests        MatchRequest[]
+  pickupPost      PickupPost?
+  attendances     MatchAttendance[]
+  chatRooms       ChatRoom[]
+  reliabilityLogs ReliabilityLog[]
+
+  @@index([status, createdAt])
+  @@map("matches")
+}
+
+model MatchRequest {
+  id          String             @id @default(uuid()) @db.Uuid
+  matchId     String             @map("match_id") @db.Uuid
+  teamId      String             @map("team_id") @db.Uuid
+  message     String?
+  jerseyColor String?            @map("jersey_color")
+  status      MatchRequestStatus @default(PENDING)
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, teamId])
+  @@map("match_requests")
+}
+
+model PickupPost {
+  id              String           @id @default(uuid()) @db.Uuid
+  matchId         String           @unique @map("match_id") @db.Uuid
+  totalNeeded     Int              @map("total_needed")
+  approvedCount   Int              @default(0) @map("approved_count")
+  feePerPlayer    Int              @default(0) @map("fee_per_player")
+  neededPositions PlayerPosition[] @default([]) @map("needed_positions")
+  autoApprove     Boolean          @default(false) @map("auto_approve")
+  note            String?
+  status          PickupPostStatus @default(OPEN)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  match        Match               @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  applications PickupApplication[]
+
+  @@index([status])
+  @@map("pickup_posts")
+}
+
+model PickupApplication {
+  id           String                  @id @default(uuid()) @db.Uuid
+  pickupPostId String                  @map("pickup_post_id") @db.Uuid
+  userId       String                  @map("user_id") @db.Uuid
+  position     PlayerPosition?
+  note         String?
+  status       PickupApplicationStatus @default(PENDING)
+  confirmedAt  DateTime?               @map("confirmed_at") @db.Timestamptz(6)
+  createdAt    DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  pickupPost PickupPost @relation(fields: [pickupPostId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([pickupPostId, userId])
+  @@map("pickup_applications")
+}
+
+model MatchAttendance {
+  matchId   String             @map("match_id") @db.Uuid
+  teamId    String             @map("team_id") @db.Uuid
+  userId    String             @map("user_id") @db.Uuid
+  response  AttendanceResponse
+  updatedAt DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([matchId, teamId, userId])
+  @@map("match_attendances")
+}
+
+model ChatRoom {
+  id        String       @id @default(uuid()) @db.Uuid
+  matchId   String       @map("match_id") @db.Uuid
+  type      ChatRoomType
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  match    Match         @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  messages ChatMessage[]
+
+  @@unique([matchId, type])
+  @@map("chat_rooms")
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid()) @db.Uuid
+  roomId    String   @map("room_id") @db.Uuid
+  senderId  String   @map("sender_id") @db.Uuid
+  content   String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  room   ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  sender User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+  @@map("chat_messages")
+}
+
+model Notification {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  type      String
+  title     String
+  body      String
+  data      Json?
+  isRead    Boolean  @default(false) @map("is_read")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model Review {
+  id         String           @id @default(uuid()) @db.Uuid
+  bookingId  String           @map("booking_id") @db.Uuid
+  reviewerId String           @map("reviewer_id") @db.Uuid
+  targetType ReviewTargetType @map("target_type")
+  targetId   String           @map("target_id") @db.Uuid
+  rating     Int
+  comment    String?
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  booking  Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  reviewer User    @relation(fields: [reviewerId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, reviewerId, targetType, targetId])
+  @@index([targetType, targetId])
+  @@map("reviews")
+}
