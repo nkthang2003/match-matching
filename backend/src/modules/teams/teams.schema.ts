@@ -10,6 +10,19 @@ export const teamMemberParamsSchema = z.object({
   userId: z.uuid("ID thành viên không hợp lệ"),
 });
 
+export const teamInvitationParamsSchema = z.object({
+  invitationId: z.uuid("ID lời mời không hợp lệ"),
+});
+
+export const teamAndInvitationParamsSchema = z.object({
+  id: z.uuid("ID đội bóng không hợp lệ"),
+  invitationId: z.uuid("ID lời mời không hợp lệ"),
+});
+
+export const respondTeamInvitationSchema = z.object({
+  action: z.enum(["ACCEPT", "REJECT"]),
+});
+
 export const createTeamSchema = z.object({
   name: z.string().trim().min(2, "Tên đội tối thiểu 2 ký tự").max(80),
   logoUrl: z.url("URL logo không hợp lệ").optional(),

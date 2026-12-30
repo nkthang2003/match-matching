@@ -47,6 +47,13 @@ enum TeamRole {
   MEMBER
 }
 
+enum TeamInvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CANCELLED
+}
+
 enum ApprovalStatus {
   PENDING
   APPROVED
@@ -98,10 +105,9 @@ enum PaymentStatus {
   REFUNDED
 }
 
-enum MatchType {
-  FRIENDLY
-  PICKUP
-  BOTH
+enum MatchMode {
+  VERSUS_TEAM
+  INTERNAL
 }
 
 enum CostSplitType {
@@ -113,8 +119,8 @@ enum CostSplitType {
 }
 
 enum MatchStatus {
-  OPEN
-  MATCHED
+  LOOKING_FOR_OPPONENT
+  SCHEDULED
   IN_PROGRESS
   COMPLETED
   CANCELLED
@@ -148,11 +154,6 @@ enum AttendanceResponse {
   MAYBE
 }
 
-enum ChatRoomType {
-  FRIENDLY
-  PICKUP
-}
-
 enum ReviewTargetType {
   COMPLEX
   PLAYER
@@ -184,8 +185,10 @@ model User {
   deviceTokens       DeviceToken[]
   playerProfile      PlayerProfile?
   reliabilityLogs    ReliabilityLog[]
-  captainedTeams     Team[]              @relation("TeamCaptain")
-  teamMemberships    TeamMember[]
+  captainedTeams          Team[]              @relation("TeamCaptain")
+  teamMemberships         TeamMember[]
+  receivedTeamInvitations TeamInvitation[]    @relation("ReceivedTeamInvitations")
+  sentTeamInvitations     TeamInvitation[]    @relation("SentTeamInvitations")
   ownedComplexes     PitchComplex[]      @relation("ComplexOwner")
   bookings           Booking[]
   createdMatches     Match[]             @relation("MatchCreator")
@@ -294,6 +297,7 @@ model Team {
 
   captain          User              @relation("TeamCaptain", fields: [captainId], references: [id], onDelete: Restrict)
   members          TeamMember[]
+  invitations      TeamInvitation[]
   hostedMatches    Match[]           @relation("HostTeam")
   awayMatches      Match[]           @relation("OpponentTeam")
   matchRequests    MatchRequest[]
@@ -314,6 +318,26 @@ model TeamMember {
 
   @@id([teamId, userId])
   @@map("team_members")
+}
+
+model TeamInvitation {
+  id            String               @id @default(uuid()) @db.Uuid
+  teamId        String               @map("team_id") @db.Uuid
+  invitedUserId String               @map("invited_user_id") @db.Uuid
+  invitedById   String               @map("invited_by_id") @db.Uuid
+  status        TeamInvitationStatus @default(PENDING)
+  respondedAt   DateTime?            @map("responded_at") @db.Timestamptz(6)
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  team        Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  invitedUser User @relation("ReceivedTeamInvitations", fields: [invitedUserId], references: [id], onDelete: Cascade)
+  invitedBy   User @relation("SentTeamInvitations", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, invitedUserId])
+  @@index([invitedUserId, status])
+  @@index([teamId, status])
+  @@map("team_invitations")
 }
 
 // =========================================================
@@ -472,11 +496,11 @@ model Match {
   creatorId      String        @map("creator_id") @db.Uuid
   hostTeamId     String?       @map("host_team_id") @db.Uuid
   opponentTeamId String?       @map("opponent_team_id") @db.Uuid
-  matchType      MatchType     @map("match_type")
+  mode           MatchMode     @map("mode")
   skillLevel     SkillLevel    @default(INTERMEDIATE) @map("skill_level")
   jerseyColor    String?       @map("jersey_color")
   costSplitType  CostSplitType @default(SPLIT_50_50) @map("cost_split_type")
-  status         MatchStatus   @default(OPEN)
+  status         MatchStatus   @default(LOOKING_FOR_OPPONENT)
   description    String?
   createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -488,7 +512,7 @@ model Match {
   requests        MatchRequest[]
   pickupPost      PickupPost?
   attendances     MatchAttendance[]
-  chatRooms       ChatRoom[]
+  chatRoom        ChatRoom?
   reliabilityLogs ReliabilityLog[]
 
   @@index([status, createdAt])
@@ -537,6 +561,7 @@ model PickupApplication {
   pickupPostId String                  @map("pickup_post_id") @db.Uuid
   userId       String                  @map("user_id") @db.Uuid
   position     PlayerPosition?
+  positions    PlayerPosition[]        @default([])
   note         String?
   status       PickupApplicationStatus @default(PENDING)
   confirmedAt  DateTime?               @map("confirmed_at") @db.Timestamptz(6)
@@ -566,15 +591,13 @@ model MatchAttendance {
 }
 
 model ChatRoom {
-  id        String       @id @default(uuid()) @db.Uuid
-  matchId   String       @map("match_id") @db.Uuid
-  type      ChatRoomType
-  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  id        String   @id @default(uuid()) @db.Uuid
+  matchId   String   @unique @map("match_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   match    Match         @relation(fields: [matchId], references: [id], onDelete: Cascade)
   messages ChatMessage[]
 
-  @@unique([matchId, type])
   @@map("chat_rooms")
 }
 

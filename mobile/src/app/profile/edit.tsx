@@ -35,6 +35,9 @@ export default function ProfileEditScreen() {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
   const updateUser = useAuthStore((state) => state.updateUser);
+  const isOwner = user?.role === "OWNER" || user?.role === "ADMIN";
+  const roleLabel =
+    user?.role === "ADMIN" ? "Quản trị viên" : isOwner ? "Chủ cụm sân" : "Cầu thủ";
   const [fullName, setFullName] = useState(user?.fullName ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [skillLevel, setSkillLevel] = useState<SkillLevel>(
@@ -80,17 +83,29 @@ export default function ProfileEditScreen() {
       return;
     }
 
-    mutation.mutate({
-      fullName: normalizedName,
-      phone: phone.trim() || null,
-      skillLevel,
-      preferredPositions,
-    });
+    mutation.mutate(
+      isOwner
+        ? {
+            fullName: normalizedName,
+            phone: phone.trim() || null,
+          }
+        : {
+            fullName: normalizedName,
+            phone: phone.trim() || null,
+            skillLevel,
+            preferredPositions,
+          },
+    );
   }
 
   return (
     <SafeAreaView style={styles.root} edges={["bottom"]}>
-      <Stack.Screen options={{ headerShown: true, title: "Cập nhật hồ sơ" }} />
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          title: isOwner ? "Hồ sơ chủ sân" : "Cập nhật hồ sơ",
+        }}
+      />
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
@@ -124,50 +139,75 @@ export default function ProfileEditScreen() {
             style={styles.input}
           />
           <Text style={styles.hint}>Để trống nếu muốn xóa số điện thoại.</Text>
+
+          {isOwner ? (
+            <>
+              <FieldLabel label="Vai trò tài khoản" />
+              <View style={[styles.input, styles.readonly]}>
+                <Text style={styles.roleValue}>{roleLabel}</Text>
+              </View>
+            </>
+          ) : null}
         </View>
 
-        <View style={styles.card}>
-          <FieldLabel label="Trình độ" />
-          <View style={styles.options}>
-            {SKILL_OPTIONS.map((option) => {
-              const active = skillLevel === option.value;
-              return (
-                <Pressable
-                  key={option.value}
-                  style={[styles.chip, active && styles.chipActive]}
-                  onPress={() => setSkillLevel(option.value)}
-                >
-                  <Text
-                    style={[styles.chipText, active && styles.chipTextActive]}
-                  >
-                    {option.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+        {isOwner ? (
+          <View style={styles.card}>
+            <Text style={styles.infoTitle}>Quản lý cụm sân & giờ hoạt động</Text>
+            <Text style={styles.hint}>
+              Tên cụm sân, địa chỉ, giờ mở/đóng cửa, sân con và bảng giá được
+              cập nhật trong mục Quản lý sân.
+            </Text>
+            <Pressable
+              style={styles.manageBtn}
+              onPress={() => router.push("/owner-complexes" as never)}
+            >
+              <Text style={styles.manageBtnText}>Mở Quản lý sân ›</Text>
+            </Pressable>
           </View>
+        ) : (
+          <View style={styles.card}>
+            <FieldLabel label="Trình độ" />
+            <View style={styles.options}>
+              {SKILL_OPTIONS.map((option) => {
+                const active = skillLevel === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    style={[styles.chip, active && styles.chipActive]}
+                    onPress={() => setSkillLevel(option.value)}
+                  >
+                    <Text
+                      style={[styles.chipText, active && styles.chipTextActive]}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
 
-          <FieldLabel label="Vị trí sở trường" />
-          <Text style={styles.hint}>Có thể chọn nhiều vị trí.</Text>
-          <View style={styles.options}>
-            {POSITION_OPTIONS.map((option) => {
-              const active = preferredPositions.includes(option.value);
-              return (
-                <Pressable
-                  key={option.value}
-                  style={[styles.chip, active && styles.chipActive]}
-                  onPress={() => togglePosition(option.value)}
-                >
-                  <Text
-                    style={[styles.chipText, active && styles.chipTextActive]}
+            <FieldLabel label="Vị trí sở trường" />
+            <Text style={styles.hint}>Có thể chọn nhiều vị trí.</Text>
+            <View style={styles.options}>
+              {POSITION_OPTIONS.map((option) => {
+                const active = preferredPositions.includes(option.value);
+                return (
+                  <Pressable
+                    key={option.value}
+                    style={[styles.chip, active && styles.chipActive]}
+                    onPress={() => togglePosition(option.value)}
                   >
-                    {option.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+                    <Text
+                      style={[styles.chipText, active && styles.chipTextActive]}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
-        </View>
+        )}
 
         <Pressable
           disabled={mutation.isPending}
@@ -221,6 +261,19 @@ const styles = StyleSheet.create({
   },
   readonly: { justifyContent: "center", backgroundColor: "#F1F5F9" },
   readonlyText: { color: "#64748B" },
+  roleValue: { color: "#0A6631", fontWeight: "700" },
+  infoTitle: { fontSize: 14, fontWeight: "800", color: "#14201A" },
+  manageBtn: {
+    alignSelf: "flex-start",
+    backgroundColor: "#E6F5EC",
+    borderWidth: 1,
+    borderColor: "#86EFAC",
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    marginTop: 2,
+  },
+  manageBtnText: { fontSize: 13, fontWeight: "800", color: "#0A6631" },
   hint: { fontSize: 12, lineHeight: 18, color: "#64748B" },
   options: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: {

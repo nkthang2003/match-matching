@@ -3,18 +3,26 @@ import { requireAuth } from "../../middlewares/auth.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   addTeamMemberController,
+  cancelTeamInvitationController,
   createTeamController,
   getTeamByIdController,
+  inviteTeamMemberController,
+  listMyTeamInvitationsController,
   listMyTeamsController,
+  listTeamInvitationsController,
   listTeamsController,
   removeTeamMemberController,
+  respondTeamInvitationController,
   updateTeamController,
 } from "./teams.controller";
 import {
   addTeamMemberSchema,
   createTeamSchema,
   listTeamsQuerySchema,
+  respondTeamInvitationSchema,
+  teamAndInvitationParamsSchema,
   teamIdParamsSchema,
+  teamInvitationParamsSchema,
   teamMemberParamsSchema,
   updateTeamSchema,
 } from "./teams.schema";
@@ -27,6 +35,20 @@ teamsRouter.get(
   listTeamsController,
 );
 teamsRouter.get("/me", requireAuth, listMyTeamsController);
+teamsRouter.get(
+  "/invitations/me",
+  requireAuth,
+  listMyTeamInvitationsController,
+);
+teamsRouter.post(
+  "/invitations/:invitationId/respond",
+  requireAuth,
+  validate({
+    params: teamInvitationParamsSchema,
+    body: respondTeamInvitationSchema,
+  }),
+  respondTeamInvitationController,
+);
 teamsRouter.post(
   "/",
   requireAuth,
@@ -43,6 +65,24 @@ teamsRouter.patch(
   requireAuth,
   validate({ params: teamIdParamsSchema, body: updateTeamSchema }),
   updateTeamController,
+);
+teamsRouter.get(
+  "/:id/invitations",
+  requireAuth,
+  validate({ params: teamIdParamsSchema }),
+  listTeamInvitationsController,
+);
+teamsRouter.post(
+  "/:id/invitations",
+  requireAuth,
+  validate({ params: teamIdParamsSchema, body: addTeamMemberSchema }),
+  inviteTeamMemberController,
+);
+teamsRouter.delete(
+  "/:id/invitations/:invitationId",
+  requireAuth,
+  validate({ params: teamAndInvitationParamsSchema }),
+  cancelTeamInvitationController,
 );
 teamsRouter.post(
   "/:id/members",

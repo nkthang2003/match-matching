@@ -1,8 +1,4 @@
-import {
-  ChatRoomType,
-  PickupApplicationStatus,
-  UserRole,
-} from "@prisma/client";
+import { PickupApplicationStatus, Prisma, UserRole } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { getIo } from "../../config/socket";
 import { AppError } from "../../utils/app-error";
@@ -48,25 +44,18 @@ export async function assertChatRoomAccess(
     return room;
   }
 
-  const teamIds =
-    room.type === ChatRoomType.FRIENDLY
-      ? [room.match.hostTeamId, room.match.opponentTeamId].filter(
-          (id): id is string => Boolean(id),
-        )
-      : [room.match.hostTeamId].filter((id): id is string => Boolean(id));
-
+  const teamIds = [room.match.hostTeamId, room.match.opponentTeamId].filter(
+    (id): id is string => Boolean(id),
+  );
   if (teamIds.length > 0) {
     const member = await prisma.teamMember.findFirst({
-      where: {
-        teamId: { in: teamIds },
-        userId: requester.id,
-      },
+      where: { teamId: { in: teamIds }, userId: requester.id },
       select: { userId: true },
     });
     if (member) return room;
   }
 
-  if (room.type === ChatRoomType.PICKUP && room.match.pickupPost) {
+  if (room.match.pickupPost) {
     const approvedApp = await prisma.pickupApplication.findUnique({
       where: {
         pickupPostId_userId: {
@@ -89,39 +78,39 @@ export async function assertChatRoomAccess(
 }
 
 export async function listMyChatRooms(requester: ChatRequester) {
-  const rooms = await prisma.chatRoom.findMany({
-    where: {
-      OR: [
-        { match: { creatorId: requester.id } },
-        {
-          match: { hostTeam: { members: { some: { userId: requester.id } } } },
+  const participantWhere: Prisma.ChatRoomWhereInput = {
+    OR: [
+      { match: { creatorId: requester.id } },
+      {
+        match: { hostTeam: { members: { some: { userId: requester.id } } } },
+      },
+      {
+        match: {
+          opponentTeam: { members: { some: { userId: requester.id } } },
         },
-        {
-          type: ChatRoomType.FRIENDLY,
-          match: {
-            opponentTeam: { members: { some: { userId: requester.id } } },
-          },
-        },
-        {
-          type: ChatRoomType.PICKUP,
-          match: {
-            pickupPost: {
-              applications: {
-                some: {
-                  userId: requester.id,
-                  status: PickupApplicationStatus.APPROVED,
-                },
+      },
+      {
+        match: {
+          pickupPost: {
+            applications: {
+              some: {
+                userId: requester.id,
+                status: PickupApplicationStatus.APPROVED,
               },
             },
           },
         },
-      ],
-    },
+      },
+    ],
+  };
+
+  const rooms = await prisma.chatRoom.findMany({
+    where: requester.role === UserRole.ADMIN ? {} : participantWhere,
     include: {
       match: {
         select: {
           id: true,
-          matchType: true,
+          mode: true,
           status: true,
           hostTeam: { select: { id: true, name: true, logoUrl: true } },
           opponentTeam: { select: { id: true, name: true, logoUrl: true } },
@@ -196,11 +185,7 @@ export async function listRoomMessages(
 
   return {
     items: sliced.reverse(),
-    pagination: {
-      limit: query.limit,
-      hasMore,
-      nextCursor,
-    },
+    pagination: { limit: query.limit, hasMore, nextCursor },
   };
 }
 
@@ -212,18 +197,10 @@ export async function sendChatMessage(
   await assertChatRoomAccess(roomId, requester);
 
   const message = await prisma.chatMessage.create({
-    data: {
-      roomId,
-      senderId: requester.id,
-      content: input.content,
-    },
-    include: {
-      sender: { select: senderSelect },
-    },
+    data: { roomId, senderId: requester.id, content: input.content },
+    include: { sender: { select: senderSelect } },
   });
 
-  // Phát tới toàn bộ client đang ở trong phòng (cả gửi qua REST lẫn Socket.io)
   getIo()?.to(`chat:${roomId}`).emit("chat:message", message);
-
   return message;
 }

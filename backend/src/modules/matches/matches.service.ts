@@ -8,10 +8,9 @@ import {
   AttendanceResponse,
   BookingSource,
   BookingStatus,
-  ChatRoomType,
+  MatchMode,
   MatchRequestStatus,
   MatchStatus,
-  MatchType,
   PickupApplicationStatus,
   PickupPostStatus,
   Prisma,
@@ -89,6 +88,7 @@ const matchInclude = {
   opponentTeam: { select: publicTeamSelect },
   booking: { select: publicBookingSelect },
   pickupPost: true,
+  chatRoom: { select: { id: true } },
   _count: { select: { requests: true } },
 } satisfies Prisma.MatchInclude;
 
@@ -175,20 +175,21 @@ export async function createMatch(creatorId: string, input: CreateMatchInput) {
         bookingId: input.bookingId,
         creatorId,
         hostTeamId: input.hostTeamId,
-        matchType: input.matchType,
+        mode: input.mode,
         skillLevel: input.skillLevel,
         jerseyColor: resolvedJerseyColor,
         costSplitType: input.costSplitType,
-        status: MatchStatus.OPEN,
+        status:
+          input.mode === MatchMode.VERSUS_TEAM
+            ? MatchStatus.LOOKING_FOR_OPPONENT
+            : MatchStatus.SCHEDULED,
         description: input.description,
       },
     });
 
-    if (
-      input.pickup &&
-      (input.matchType === MatchType.PICKUP ||
-        input.matchType === MatchType.BOTH)
-    ) {
+    await tx.chatRoom.create({ data: { matchId: match.id } });
+
+    if (input.pickup) {
       await tx.pickupPost.create({
         data: {
           matchId: match.id,
@@ -200,24 +201,13 @@ export async function createMatch(creatorId: string, input: CreateMatchInput) {
           status: PickupPostStatus.OPEN,
         },
       });
-
-      await tx.chatRoom.upsert({
-        where: {
-          matchId_type: { matchId: match.id, type: ChatRoomType.PICKUP },
-        },
-        update: {},
-        create: {
-          matchId: match.id,
-          type: ChatRoomType.PICKUP,
-        },
-      });
     }
 
     return tx.match.findUniqueOrThrow({
       where: { id: match.id },
       include: {
         ...matchInclude,
-        chatRooms: { select: { id: true, type: true } },
+        chatRoom: { select: { id: true } },
       },
     });
   });
@@ -226,7 +216,7 @@ export async function createMatch(creatorId: string, input: CreateMatchInput) {
 export async function listMatches(query: ListMatchesQuery) {
   const where: Prisma.MatchWhereInput = {
     ...(query.status ? { status: query.status } : {}),
-    ...(query.matchType ? { matchType: query.matchType } : {}),
+    ...(query.mode ? { mode: query.mode } : {}),
     ...(query.skillLevel ? { skillLevel: query.skillLevel } : {}),
     ...(query.district || query.date
       ? {
@@ -305,7 +295,7 @@ export async function listMyMatches(userId: string) {
     orderBy: { createdAt: "desc" },
     include: {
       ...matchInclude,
-      chatRooms: { select: { id: true, type: true } },
+      chatRoom: { select: { id: true } },
     },
   });
 }
@@ -315,7 +305,7 @@ export async function getMatchById(matchId: string) {
     where: { id: matchId },
     include: {
       ...matchInclude,
-      chatRooms: { select: { id: true, type: true } },
+      chatRoom: { select: { id: true } },
     },
   });
 
@@ -368,8 +358,8 @@ export async function cancelMatch(matchId: string, requester: Requester) {
       );
     }
     if (
-      match.status !== MatchStatus.OPEN &&
-      match.status !== MatchStatus.MATCHED
+      match.status !== MatchStatus.LOOKING_FOR_OPPONENT &&
+      match.status !== MatchStatus.SCHEDULED
     ) {
       throw new AppError(
         400,
@@ -435,21 +425,21 @@ export async function createMatchRequest(
         id: true,
         creatorId: true,
         hostTeamId: true,
-        matchType: true,
+        mode: true,
         status: true,
       },
     });
     if (!match) {
       throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
     }
-    if (match.matchType === MatchType.PICKUP) {
+    if (match.mode === MatchMode.INTERNAL) {
       throw new AppError(
         400,
-        "Kèo này chỉ tuyển cầu thủ vãng lai, không nhận lời mời cáp đội",
-        "MATCH_NOT_FRIENDLY",
+        "Trận nội bộ không hỗ trợ lời mời cáp đội",
+        "MATCH_REQUESTS_NOT_SUPPORTED",
       );
     }
-    if (match.status !== MatchStatus.OPEN) {
+    if (match.status !== MatchStatus.LOOKING_FOR_OPPONENT) {
       throw new AppError(
         400,
         "Kèo đấu hiện không còn mở để nhận đối thủ",
@@ -548,10 +538,17 @@ export async function createMatchRequest(
 export async function listMatchRequests(matchId: string, requester: Requester) {
   const match = await prisma.match.findUnique({
     where: { id: matchId },
-    select: { id: true, creatorId: true },
+    select: { id: true, creatorId: true, mode: true },
   });
   if (!match) {
     throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
+  }
+  if (match.mode === MatchMode.INTERNAL) {
+    throw new AppError(
+      400,
+      "Trận nội bộ không hỗ trợ lời mời cáp đội",
+      "MATCH_REQUESTS_NOT_SUPPORTED",
+    );
   }
 
   const isHostOrAdmin =
@@ -618,6 +615,13 @@ export async function acceptMatchRequest(
     if (!match) {
       throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
     }
+    if (match.mode === MatchMode.INTERNAL) {
+      throw new AppError(
+        400,
+        "Trận nội bộ không hỗ trợ lời mời cáp đội",
+        "MATCH_REQUESTS_NOT_SUPPORTED",
+      );
+    }
     if (requester.role !== UserRole.ADMIN && match.creatorId !== requester.id) {
       throw new AppError(
         403,
@@ -625,7 +629,7 @@ export async function acceptMatchRequest(
         "FORBIDDEN",
       );
     }
-    if (match.status !== MatchStatus.OPEN || match.opponentTeamId) {
+    if (match.status !== MatchStatus.LOOKING_FOR_OPPONENT || match.opponentTeamId) {
       throw new AppError(
         409,
         "Kèo đấu này đã chốt đối thủ hoặc không còn mở",
@@ -681,19 +685,12 @@ export async function acceptMatchRequest(
       where: { id: match.id },
       data: {
         opponentTeamId: request.teamId,
-        status: MatchStatus.MATCHED,
+        status: MatchStatus.SCHEDULED,
       },
     });
 
-    const chatRoom = await tx.chatRoom.upsert({
-      where: {
-        matchId_type: { matchId: match.id, type: ChatRoomType.FRIENDLY },
-      },
-      update: {},
-      create: {
-        matchId: match.id,
-        type: ChatRoomType.FRIENDLY,
-      },
+    const chatRoom = await tx.chatRoom.findUniqueOrThrow({
+      where: { matchId: match.id },
     });
 
     const hostName = match.hostTeam?.name ?? "đội chủ nhà";
@@ -723,7 +720,7 @@ export async function acceptMatchRequest(
       where: { id: match.id },
       include: {
         ...matchInclude,
-        chatRooms: { select: { id: true, type: true } },
+        chatRoom: { select: { id: true } },
       },
     });
 
@@ -749,10 +746,17 @@ export async function rejectMatchRequest(
   const result = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
-      select: { id: true, creatorId: true },
+      select: { id: true, creatorId: true, mode: true },
     });
     if (!match) {
       throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
+    }
+    if (match.mode === MatchMode.INTERNAL) {
+      throw new AppError(
+        400,
+        "Trận nội bộ không hỗ trợ lời mời cáp đội",
+        "MATCH_REQUESTS_NOT_SUPPORTED",
+      );
     }
     if (requester.role !== UserRole.ADMIN && match.creatorId !== requester.id) {
       throw new AppError(
@@ -806,15 +810,40 @@ export async function withdrawMatchRequest(
   requestId: string,
   requester: Requester,
 ) {
+  const match = await prisma.match.findUnique({
+    where: { id: matchId },
+    select: { mode: true },
+  });
+  if (!match) {
+    throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
+  }
+  if (match.mode === MatchMode.INTERNAL) {
+    throw new AppError(
+      400,
+      "Trận nội bộ không hỗ trợ lời mời cáp đội",
+      "MATCH_REQUESTS_NOT_SUPPORTED",
+    );
+  }
+
   const request = await prisma.matchRequest.findUnique({
     where: { id: requestId },
-    include: { team: { select: { captainId: true } } },
+    include: {
+      team: { select: { captainId: true } },
+      match: { select: { mode: true } },
+    },
   });
   if (!request || request.matchId !== matchId) {
     throw new AppError(
       404,
       "Không tìm thấy lời mời cáp kèo",
       "REQUEST_NOT_FOUND",
+    );
+  }
+  if (request.match.mode === MatchMode.INTERNAL) {
+    throw new AppError(
+      400,
+      "Trận nội bộ không hỗ trợ lời mời cáp đội",
+      "MATCH_REQUESTS_NOT_SUPPORTED",
     );
   }
   if (
@@ -850,6 +879,7 @@ export async function submitMatchAttendance(
     where: { id: matchId },
     select: {
       id: true,
+      mode: true,
       hostTeamId: true,
       opponentTeamId: true,
       status: true,
@@ -870,7 +900,9 @@ export async function submitMatchAttendance(
   }
 
   const isParticipatingTeam =
-    input.teamId === match.hostTeamId || input.teamId === match.opponentTeamId;
+    input.teamId === match.hostTeamId ||
+    (match.mode === MatchMode.VERSUS_TEAM &&
+      input.teamId === match.opponentTeamId);
   if (!isParticipatingTeam) {
     throw new AppError(
       400,
@@ -921,6 +953,7 @@ export async function getMatchAttendance(
     where: { id: matchId },
     select: {
       id: true,
+      mode: true,
       creatorId: true,
       hostTeamId: true,
       opponentTeamId: true,
@@ -930,9 +963,10 @@ export async function getMatchAttendance(
     throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
   }
 
-  const participatingTeamIds = [match.hostTeamId, match.opponentTeamId].filter(
-    (id): id is string => Boolean(id),
-  );
+  const participatingTeamIds = [
+    match.hostTeamId,
+    ...(match.mode === MatchMode.VERSUS_TEAM ? [match.opponentTeamId] : []),
+  ].filter((id): id is string => Boolean(id));
 
   const isCreatorOrAdmin =
     match.creatorId === requester.id || requester.role === UserRole.ADMIN;
@@ -1004,7 +1038,12 @@ export async function getMatchAttendance(
       return {
         teamId: team.id,
         teamName: team.name,
-        side: team.id === match.hostTeamId ? "HOST" : "OPPONENT",
+        side:
+          match.mode === MatchMode.INTERNAL
+            ? "INTERNAL"
+            : team.id === match.hostTeamId
+              ? "HOST"
+              : "OPPONENT",
         summary: {
           total: team.members.length,
           going,

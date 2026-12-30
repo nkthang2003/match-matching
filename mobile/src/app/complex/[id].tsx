@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import {
   useInfiniteQuery,
   useMutation,
@@ -9,6 +10,7 @@ import { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -19,14 +21,23 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { createHoldBookingApi } from "@/features/bookings/bookings.api";
+import {
+  createHoldBookingApi,
+  listMyBookingsApi,
+} from "@/features/bookings/bookings.api";
 import { listComplexReviewsApi } from "@/features/reviews/reviews.api";
 import {
   getComplexAvailabilityApi,
   getComplexByIdApi,
 } from "@/features/pitches/complexes.api";
 import { getApiErrorMessage } from "@/services/api";
-import type { AvailabilityPitch, AvailabilitySlot } from "@/types/api";
+import { useAuthStore } from "@/store/auth.store";
+import type {
+  AvailabilityPitch,
+  AvailabilitySlot,
+  BookingListItem,
+  BookingStatus,
+} from "@/types/api";
 import {
   addDaysToVnDate,
   formatVnd,
@@ -40,10 +51,46 @@ interface SlotSelection {
   endIndex: number;
 }
 
+const GRID_COLS = 4;
+
+function chunkSlots<T>(items: T[], size: number): T[][] {
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    rows.push(items.slice(i, i + size));
+  }
+  return rows;
+}
+
+function DashedCutEdge({
+  side,
+  color,
+}: {
+  side: "left" | "right";
+  color: string;
+}) {
+  return (
+    <View
+      pointerEvents="none"
+      style={[
+        styles.dashedEdge,
+        side === "left" ? styles.dashedEdgeLeft : styles.dashedEdgeRight,
+      ]}
+    >
+      {[0, 1, 2, 3].map((i) => (
+        <View
+          key={i}
+          style={[styles.dashSegment, { backgroundColor: color }]}
+        />
+      ))}
+    </View>
+  );
+}
+
 export default function ComplexDetailScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
+  const userId = useAuthStore((s) => s.user?.id);
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const complexId = Array.isArray(params.id)
     ? (params.id[0] ?? "")
@@ -85,6 +132,27 @@ export default function ComplexDetailScreen() {
         pitchType: pitchTypeFilter,
       }),
     enabled: Boolean(complexId),
+  });
+
+  const myBookingsQuery = useQuery({
+    queryKey: ["bookings", "me", { scope: "complex-availability" }],
+    queryFn: async () => {
+      const [hold, pendingConfirm, confirmed, checkedIn] = await Promise.all([
+        listMyBookingsApi({ status: "HOLD", limit: 50 }),
+        listMyBookingsApi({ status: "PENDING_CONFIRM", limit: 50 }),
+        listMyBookingsApi({ status: "CONFIRMED", limit: 50 }),
+        listMyBookingsApi({ status: "CHECKED_IN", limit: 50 }),
+      ]);
+      return {
+        items: [
+          ...hold.items,
+          ...pendingConfirm.items,
+          ...confirmed.items,
+          ...checkedIn.items,
+        ],
+      };
+    },
+    enabled: Boolean(complexId && userId),
   });
 
   const reviewsQuery = useInfiniteQuery({
@@ -129,6 +197,43 @@ export default function ComplexDetailScreen() {
     () => availabilityQuery.data?.pitches ?? [],
     [availabilityQuery.data?.pitches],
   );
+  const myActiveBookings = useMemo(() => {
+    const activeStatuses: BookingStatus[] = [
+      "HOLD",
+      "PENDING_CONFIRM",
+      "CONFIRMED",
+      "CHECKED_IN",
+    ];
+    return (myBookingsQuery.data?.items ?? []).filter(
+      (b) =>
+        b.pitch.complex.id === complexId && activeStatuses.includes(b.status),
+    );
+  }, [myBookingsQuery.data?.items, complexId]);
+
+  function findMyBookingForSlot(
+    pitchId: string,
+    slot: AvailabilitySlot,
+  ): { booking: BookingListItem; isLinked: boolean } | null {
+    if (slot.status !== "BOOKED" && slot.status !== "BLOCKED_LINKED") {
+      return null;
+    }
+    const slotStart = new Date(slot.startAt).getTime();
+    const slotEnd = new Date(slot.endAt).getTime();
+
+    for (const b of myActiveBookings) {
+      const bStart = new Date(b.startAt).getTime();
+      const bEnd = new Date(b.endAt).getTime();
+      if (bStart >= slotEnd || bEnd <= slotStart) continue;
+
+      if (b.pitchId === pitchId) {
+        return { booking: b, isLinked: false };
+      }
+      if (b.slots.some((s) => s.pitchId === pitchId && s.isLinkedBlock)) {
+        return { booking: b, isLinked: true };
+      }
+    }
+    return null;
+  }
   const reviews = reviewsQuery.data?.pages.flatMap((page) => page.items) ?? [];
   const reviewSummary = reviewsQuery.data?.pages[0]?.summary;
 
@@ -219,9 +324,16 @@ export default function ComplexDetailScreen() {
     return index >= selection.startIndex && index <= selection.endIndex;
   }
 
-  function renderSlotStyle(slot: AvailabilitySlot, selected: boolean) {
+  function renderSlotStyle(
+    slot: AvailabilitySlot,
+    selected: boolean,
+    isMine: boolean,
+  ) {
     if (selected) {
       return { box: styles.slotSelected, text: styles.slotTextSelected };
+    }
+    if (isMine) {
+      return { box: styles.slotMine, text: styles.slotTextMine };
     }
     switch (slot.status) {
       case "AVAILABLE":
@@ -232,6 +344,26 @@ export default function ComplexDetailScreen() {
         return { box: styles.slotLinked, text: styles.slotTextLinked };
       default:
         return { box: styles.slotPast, text: styles.slotTextPast };
+    }
+  }
+
+  async function openGoogleMaps() {
+    if (!complex) return;
+    const hasCoords =
+      Number.isFinite(complex.lat) &&
+      Number.isFinite(complex.lng) &&
+      (complex.lat !== 0 || complex.lng !== 0);
+    const query = hasCoords
+      ? `${complex.lat},${complex.lng}`
+      : `${complex.name}, ${complex.address}, ${complex.district}, ${complex.city}`;
+    const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert(
+        "Không mở được Google Maps",
+        "Vui lòng kiểm tra ứng dụng bản đồ hoặc trình duyệt trên thiết bị.",
+      );
     }
   }
 
@@ -283,6 +415,7 @@ export default function ComplexDetailScreen() {
               onRefresh={() => {
                 void complexQuery.refetch();
                 void availabilityQuery.refetch();
+                void myBookingsQuery.refetch();
                 void reviewsQuery.refetch();
               }}
               tintColor="#0F8A43"
@@ -307,6 +440,18 @@ export default function ComplexDetailScreen() {
             <Text style={styles.hours}>
               Giờ mở cửa: {complex.openTime} – {complex.closeTime}
             </Text>
+
+            <Pressable
+              style={({ pressed }) => [
+                styles.mapBtn,
+                pressed && styles.mapBtnPressed,
+              ]}
+              onPress={() => void openGoogleMaps()}
+            >
+              <Ionicons name="location-outline" size={16} color="#1D4ED8" />
+              <Text style={styles.mapBtnText}>Xem trên Google Maps</Text>
+              <Ionicons name="open-outline" size={14} color="#1D4ED8" />
+            </Pressable>
 
             {complex.description ? (
               <Text style={styles.description}>{complex.description}</Text>
@@ -420,6 +565,10 @@ export default function ComplexDetailScreen() {
               <Text style={styles.legendLabel}>Đang chọn</Text>
             </View>
             <View style={styles.legendItem}>
+              <View style={[styles.legendDot, styles.slotMine]} />
+              <Text style={styles.legendLabel}>Của bạn</Text>
+            </View>
+            <View style={styles.legendItem}>
               <View style={[styles.legendDot, styles.slotBooked]} />
               <Text style={styles.legendLabel}>Đã đặt</Text>
             </View>
@@ -490,37 +639,194 @@ export default function ComplexDetailScreen() {
                     </Text>
                   ) : null}
 
-                  <View style={styles.slotGrid}>
-                    {pitch.slots.map((slot, index) => {
-                      const selected = isSlotSelected(pitch.id, index);
-                      const slotStyle = renderSlotStyle(slot, selected);
-                      const disabled = slot.status !== "AVAILABLE";
+                  <View style={styles.ribbonGrid}>
+                    {chunkSlots(pitch.slots, GRID_COLS).map((row, rowIndex) => {
+                      const slotMeta = (idx: number) => {
+                        if (idx < 0 || idx >= pitch.slots.length) return null;
+                        const s = pitch.slots[idx];
+                        const sel = isSlotSelected(pitch.id, idx);
+                        const m = findMyBookingForSlot(pitch.id, s);
+                        const groupKey = sel
+                          ? `SEL:${pitch.id}`
+                          : m
+                            ? `ME:${m.booking.id}:${m.isLinked ? "L" : "P"}`
+                            : (s.status === "BOOKED" ||
+                                s.status === "BLOCKED_LINKED") &&
+                                s.bookingGroupKey
+                              ? `BK:${s.status}:${s.bookingGroupKey}`
+                              : null;
+                        return { slot: s, selected: sel, mine: m, groupKey };
+                      };
 
                       return (
-                        <Pressable
-                          key={slot.startAt}
-                          style={[styles.slotCell, slotStyle.box]}
-                          disabled={disabled}
-                          onPress={() => handleSlotPress(pitch, index)}
+                        <View
+                          key={`${pitch.id}-r-${rowIndex}`}
+                          style={styles.gridRow}
                         >
-                          <Text style={[styles.slotTime, slotStyle.text]}>
-                            {slot.startTime}
-                          </Text>
-                          <Text
-                            style={[styles.slotSub, slotStyle.text]}
-                            numberOfLines={1}
-                          >
-                            {slot.status === "AVAILABLE"
-                              ? slot.slotPrice !== null
-                                ? `${Math.round(slot.slotPrice / 1000)}k`
-                                : "Trống"
-                              : slot.status === "BOOKED"
-                                ? "Đã đặt"
-                                : slot.status === "BLOCKED_LINKED"
-                                  ? "Khóa gộp"
-                                  : "Qua giờ"}
-                          </Text>
-                        </Pressable>
+                          {row.map((slot, col) => {
+                            const index = rowIndex * GRID_COLS + col;
+                            const curr = slotMeta(index)!;
+                            const prev = slotMeta(index - 1);
+                            const next = slotMeta(index + 1);
+
+                            const isRowStart = col === 0;
+                            const isRowEnd = col === GRID_COLS - 1;
+
+                            const prevConnected = Boolean(
+                              curr.groupKey &&
+                                prev?.groupKey === curr.groupKey,
+                            );
+                            const nextConnected = Boolean(
+                              curr.groupKey &&
+                                next?.groupKey === curr.groupKey,
+                            );
+                            const wrappedFromPrev = prevConnected && isRowStart;
+                            const wrapsToNext = nextConnected && isRowEnd;
+
+                            const padLeft = isRowStart
+                              ? 0
+                              : prevConnected
+                                ? 0
+                                : 3;
+                            const padRight = isRowEnd
+                              ? 0
+                              : nextConnected
+                                ? 0
+                                : 3;
+
+                            const selected = curr.selected;
+                            const mine = curr.mine;
+                            const slotStyle = renderSlotStyle(
+                              slot,
+                              selected,
+                              Boolean(mine),
+                            );
+                            const disabled =
+                              slot.status !== "AVAILABLE" && !mine;
+
+                            const baseLabel = mine
+                              ? mine.isLinked
+                                ? "Gộp bạn"
+                                : mine.booking.status === "HOLD"
+                                  ? "Giữ chỗ"
+                                  : "Của bạn"
+                              : selected
+                                ? "Đang chọn"
+                                : slot.status === "AVAILABLE"
+                                  ? slot.slotPrice !== null
+                                    ? `${Math.round(slot.slotPrice / 1000)}k`
+                                    : "Trống"
+                                  : slot.status === "BOOKED"
+                                    ? "Đã đặt"
+                                    : slot.status === "BLOCKED_LINKED"
+                                      ? "Khóa gộp"
+                                      : "Qua giờ";
+
+                            const subLabel =
+                              curr.groupKey && prevConnected
+                                ? !nextConnected
+                                  ? `-${slot.endTime}`
+                                  : "..."
+                                : baseLabel;
+
+                            const accentColor = selected
+                              ? "#0A6631"
+                              : mine
+                                ? "#2563EB"
+                                : slot.status === "BOOKED"
+                                  ? "#DC2626"
+                                  : "#D97706";
+
+                            const isGrouped = Boolean(curr.groupKey);
+
+                            return (
+                              <View
+                                key={slot.startAt}
+                                style={[
+                                  styles.gridCol,
+                                  {
+                                    paddingLeft: padLeft,
+                                    paddingRight: padRight,
+                                  },
+                                ]}
+                              >
+                                <Pressable
+                                  style={[
+                                    styles.slotCell,
+                                    slotStyle.box,
+                                    isGrouped && {
+                                      borderTopLeftRadius: prevConnected
+                                        ? 0
+                                        : 8,
+                                      borderBottomLeftRadius: prevConnected
+                                        ? 0
+                                        : 8,
+                                      borderTopRightRadius: nextConnected
+                                        ? 0
+                                        : 8,
+                                      borderBottomRightRadius: nextConnected
+                                        ? 0
+                                        : 8,
+                                      borderLeftWidth: wrappedFromPrev
+                                        ? 0
+                                        : prevConnected
+                                          ? 0
+                                          : 2.5,
+                                      borderLeftColor: !prevConnected
+                                        ? accentColor
+                                        : undefined,
+                                      borderRightWidth: wrapsToNext
+                                        ? 0
+                                        : nextConnected
+                                          ? 0
+                                          : 1,
+                                    },
+                                  ]}
+                                  disabled={disabled}
+                                  onPress={() => {
+                                    if (mine) {
+                                      router.push({
+                                        pathname: "/booking/[id]",
+                                        params: { id: mine.booking.id },
+                                      });
+                                      return;
+                                    }
+                                    handleSlotPress(pitch, index);
+                                  }}
+                                >
+                                  {wrappedFromPrev ? (
+                                    <DashedCutEdge
+                                      side="left"
+                                      color={accentColor}
+                                    />
+                                  ) : null}
+                                  {wrapsToNext ? (
+                                    <DashedCutEdge
+                                      side="right"
+                                      color={accentColor}
+                                    />
+                                  ) : null}
+                                  <Text
+                                    style={[styles.slotTime, slotStyle.text]}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.8}
+                                  >
+                                    {slot.startTime}
+                                  </Text>
+                                  <Text
+                                    style={[styles.slotSub, slotStyle.text]}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.75}
+                                  >
+                                    {subLabel}
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            );
+                          })}
+                        </View>
                       );
                     })}
                   </View>
@@ -727,6 +1033,21 @@ const styles = StyleSheet.create({
   ratingText: { fontSize: 12, fontWeight: "700", color: "#92400E" },
   address: { fontSize: 13, color: "#475569", lineHeight: 19 },
   hours: { fontSize: 13, color: "#0F8A43", fontWeight: "600" },
+  mapBtn: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#EFF6FF",
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginTop: 2,
+  },
+  mapBtnPressed: { opacity: 0.72 },
+  mapBtnText: { fontSize: 13, fontWeight: "700", color: "#1D4ED8" },
   description: { fontSize: 13, color: "#334155", lineHeight: 19, marginTop: 2 },
   amenityRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
   amenityChip: {
@@ -809,24 +1130,45 @@ const styles = StyleSheet.create({
   pitchBadgeText: { fontSize: 11, fontWeight: "700", color: "#0A6631" },
   pitchMeta: { fontSize: 12, color: "#64748B" },
   linkHint: { fontSize: 12, color: "#B45309", fontWeight: "500" },
-  slotGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
+  ribbonGrid: {
     gap: 6,
     marginTop: 6,
   },
+  gridRow: {
+    flexDirection: "row",
+  },
+  gridCol: {
+    width: "25%",
+  },
   slotCell: {
-    width: "23%",
-    flexGrow: 1,
+    height: 46,
     borderWidth: 1,
     borderRadius: 8,
-    paddingVertical: 7,
     paddingHorizontal: 4,
     alignItems: "center",
+    justifyContent: "center",
     gap: 1,
+    position: "relative",
+    overflow: "hidden",
+  },
+  dashedEdge: {
+    position: "absolute",
+    top: 3,
+    bottom: 3,
+    width: 2.5,
+    justifyContent: "space-between",
+  },
+  dashedEdgeLeft: { left: 0 },
+  dashedEdgeRight: { right: 0 },
+  dashSegment: {
+    width: 2.5,
+    height: 6,
+    borderRadius: 1,
+    opacity: 0.78,
   },
   slotAvailable: { backgroundColor: "#F0FDF4", borderColor: "#86EFAC" },
   slotSelected: { backgroundColor: "#0F8A43", borderColor: "#0A6631" },
+  slotMine: { backgroundColor: "#DBEAFE", borderColor: "#3B82F6" },
   slotBooked: { backgroundColor: "#FEE2E2", borderColor: "#FCA5A5" },
   slotLinked: { backgroundColor: "#FEF3C7", borderColor: "#FCD34D" },
   slotPast: { backgroundColor: "#F1F5F9", borderColor: "#E2E8F0" },
@@ -834,6 +1176,7 @@ const styles = StyleSheet.create({
   slotSub: { fontSize: 10, fontWeight: "600" },
   slotTextAvailable: { color: "#166534" },
   slotTextSelected: { color: "#FFFFFF" },
+  slotTextMine: { color: "#1E40AF" },
   slotTextBooked: { color: "#991B1B" },
   slotTextLinked: { color: "#92400E" },
   slotTextPast: { color: "#94A3B8" },

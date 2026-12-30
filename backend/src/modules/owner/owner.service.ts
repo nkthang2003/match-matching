@@ -9,6 +9,7 @@ import {
 } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/app-error";
+import { resolveGoogleMapsCoords } from "../../utils/google-maps";
 import {
   calculatePriceForRange,
   getVnMinutesOfDay,
@@ -16,6 +17,7 @@ import {
   vnDateTimeFromMinutes,
 } from "../../utils/vn-time";
 import {
+  ACTIVE_SLOT_STATUSES,
   generateBookingCode,
   getRelatedPitchIds,
   isSlotConflictError,
@@ -136,6 +138,21 @@ export async function createOwnerComplex(
     );
   }
 
+  let lat = input.lat;
+  let lng = input.lng;
+  if (input.googleMapsUrl) {
+    const resolved = await resolveGoogleMapsCoords(input.googleMapsUrl);
+    if (!resolved) {
+      throw new AppError(
+        400,
+        "Không lấy được tọa độ từ link Google Maps. Hãy dán link chia sẻ đầy đủ hoặc link maps.app.goo.gl hợp lệ.",
+        "INVALID_GOOGLE_MAPS_URL",
+      );
+    }
+    lat = resolved.lat;
+    lng = resolved.lng;
+  }
+
   return prisma.pitchComplex.create({
     data: {
       ownerId,
@@ -144,8 +161,8 @@ export async function createOwnerComplex(
       address: input.address,
       district: input.district,
       city: input.city,
-      lat: input.lat,
-      lng: input.lng,
+      lat: lat ?? 10.8231,
+      lng: lng ?? 106.6297,
       openTime: input.openTime,
       closeTime: input.closeTime,
       amenities: input.amenities,
@@ -171,6 +188,21 @@ export async function updateOwnerComplex(
     );
   }
 
+  let nextLat = input.lat;
+  let nextLng = input.lng;
+  if (input.googleMapsUrl) {
+    const resolved = await resolveGoogleMapsCoords(input.googleMapsUrl);
+    if (!resolved) {
+      throw new AppError(
+        400,
+        "Không lấy được tọa độ từ link Google Maps. Hãy dán link chia sẻ đầy đủ hoặc link maps.app.goo.gl hợp lệ.",
+        "INVALID_GOOGLE_MAPS_URL",
+      );
+    }
+    nextLat = resolved.lat;
+    nextLng = resolved.lng;
+  }
+
   return prisma.pitchComplex.update({
     where: { id: complexId },
     data: {
@@ -181,8 +213,8 @@ export async function updateOwnerComplex(
       ...(input.address !== undefined ? { address: input.address } : {}),
       ...(input.district !== undefined ? { district: input.district } : {}),
       ...(input.city !== undefined ? { city: input.city } : {}),
-      ...(input.lat !== undefined ? { lat: input.lat } : {}),
-      ...(input.lng !== undefined ? { lng: input.lng } : {}),
+      ...(nextLat !== undefined ? { lat: nextLat } : {}),
+      ...(nextLng !== undefined ? { lng: nextLng } : {}),
       ...(input.openTime !== undefined ? { openTime: input.openTime } : {}),
       ...(input.closeTime !== undefined ? { closeTime: input.closeTime } : {}),
       ...(input.amenities !== undefined ? { amenities: input.amenities } : {}),
@@ -672,4 +704,76 @@ export async function createManualBooking(
     }
     throw err;
   }
+}
+
+export async function cancelManualBooking(
+  bookingId: string,
+  requester: Requester,
+) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE`;
+
+    const booking = await tx.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        pitch: {
+          include: {
+            complex: { select: { id: true, ownerId: true, name: true } },
+          },
+        },
+      },
+    });
+
+    if (!booking) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+    if (
+      requester.role !== UserRole.ADMIN &&
+      booking.pitch.complex.ownerId !== requester.id
+    ) {
+      throw new AppError(
+        403,
+        "Bạn không có quyền quản lý đơn đặt sân này",
+        "FORBIDDEN",
+      );
+    }
+    if (
+      booking.source !== BookingSource.OWNER_BLOCK &&
+      booking.source !== BookingSource.WALK_IN
+    ) {
+      throw new AppError(
+        400,
+        "Chỉ có thể hủy trực tiếp lịch khóa sân hoặc đơn khách vãng lai tại đây",
+        "CANNOT_CANCEL_ONLINE_BOOKING",
+      );
+    }
+    if (
+      booking.status !== BookingStatus.CONFIRMED &&
+      booking.status !== BookingStatus.HOLD
+    ) {
+      throw new AppError(
+        400,
+        `Không thể hủy đơn ở trạng thái ${booking.status}`,
+        "INVALID_BOOKING_STATUS",
+      );
+    }
+
+    const updated = await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        status: BookingStatus.CANCELLED,
+        holdExpiresAt: null,
+      },
+    });
+
+    await tx.bookingSlot.updateMany({
+      where: {
+        bookingId: booking.id,
+        status: { in: ACTIVE_SLOT_STATUSES },
+      },
+      data: { status: BookingSlotStatus.RELEASED },
+    });
+
+    return updated;
+  });
 }

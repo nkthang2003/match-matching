@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { QrCode } from "@/components/ui/qr-code";
 import {
   cancelHoldBookingApi,
   getBookingByIdApi,
@@ -19,6 +20,7 @@ import {
   mockConfirmPaymentApi,
 } from "@/features/bookings/bookings.api";
 import { getApiErrorMessage } from "@/services/api";
+import { useAuthStore } from "@/store/auth.store";
 import type {
   BookingStatus,
   PaymentInstructions,
@@ -63,6 +65,8 @@ export default function BookingDetailScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
+  const user = useAuthStore((s) => s.user);
+  const isOwnerRole = user?.role === "OWNER" || user?.role === "ADMIN";
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const bookingId = Array.isArray(params.id)
     ? (params.id[0] ?? "")
@@ -339,7 +343,7 @@ export default function BookingDetailScreen() {
             </View>
           ) : null}
 
-          {booking.status === "HOLD" ? (
+          {booking.status === "HOLD" && booking.userId === user?.id ? (
             <View style={styles.holdCard}>
               <View style={styles.countdownRow}>
                 <Text style={styles.countdownLabel}>
@@ -504,19 +508,16 @@ export default function BookingDetailScreen() {
             <View style={styles.passCard}>
               <Text style={styles.passTitle}>Thẻ Check-in sân bóng</Text>
               <Text style={styles.passHint}>
-                Đưa mã đặt sân hoặc mã QR token bên dưới cho chủ sân để check-in
-                (chạm giữ để sao chép).
+                Đưa mã QR hoặc mã đặt sân bên dưới cho chủ sân quét để
+                check-in.
               </Text>
+              <View style={styles.qrFrame}>
+                <QrCode value={booking.qrToken} size={204} />
+              </View>
               <View style={styles.codeBox}>
                 <Text style={styles.codeBoxLabel}>MÃ ĐẶT SÂN</Text>
                 <Text style={styles.codeBoxValue} selectable>
                   {booking.bookingCode}
-                </Text>
-              </View>
-              <View style={styles.tokenBox}>
-                <Text style={styles.tokenLabel}>QR TOKEN</Text>
-                <Text style={styles.tokenValue} selectable>
-                  {booking.qrToken}
                 </Text>
               </View>
             </View>
@@ -549,10 +550,14 @@ export default function BookingDetailScreen() {
 
           <Pressable
             style={styles.allBookingsLink}
-            onPress={() => router.push("/bookings/index")}
+            onPress={() =>
+              router.push((isOwnerRole ? "/owner-bookings" : "/bookings") as never)
+            }
           >
             <Text style={styles.allBookingsText}>
-              Xem tất cả đơn đặt sân của tôi
+              {isOwnerRole
+                ? "Về danh sách đơn đặt của sân"
+                : "Xem tất cả đơn đặt sân của tôi"}
             </Text>
           </Pressable>
         </ScrollView>
@@ -706,6 +711,11 @@ const styles = StyleSheet.create({
   },
   passTitle: { fontSize: 17, fontWeight: "800", color: "#FFFFFF" },
   passHint: { fontSize: 12, color: "#CBD5E1", lineHeight: 18 },
+  qrFrame: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 4,
+  },
   codeBox: {
     backgroundColor: "#FFFFFF",
     borderRadius: 12,
@@ -725,23 +735,6 @@ const styles = StyleSheet.create({
     color: "#0F8A43",
     fontFamily: "monospace",
     letterSpacing: 1,
-  },
-  tokenBox: {
-    backgroundColor: "#1E293B",
-    borderRadius: 10,
-    padding: 12,
-    gap: 4,
-  },
-  tokenLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8",
-    letterSpacing: 1,
-  },
-  tokenValue: {
-    fontSize: 12,
-    color: "#E2E8F0",
-    fontFamily: "monospace",
   },
   paymentHistoryRow: {
     flexDirection: "row",

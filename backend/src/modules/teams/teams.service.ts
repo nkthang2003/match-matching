@@ -2,7 +2,13 @@ import {
   createNotificationInTx,
   emitNotification,
 } from "../notifications/notifications.emitter";
-import { Prisma, TeamRole, UserRole, UserStatus } from "@prisma/client";
+import {
+  Prisma,
+  TeamInvitationStatus,
+  TeamRole,
+  UserRole,
+  UserStatus,
+} from "@prisma/client";
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/app-error";
 import type {
@@ -11,6 +17,25 @@ import type {
   ListTeamsQuery,
   UpdateTeamInput,
 } from "./teams.schema";
+
+export const MAX_TEAMS_PER_USER = 5;
+
+async function assertUnderTeamLimit(
+  tx: Prisma.TransactionClient | typeof prisma,
+  userId: string,
+  subject: "SELF" | "TARGET",
+) {
+  const count = await tx.teamMember.count({ where: { userId } });
+  if (count >= MAX_TEAMS_PER_USER) {
+    throw new AppError(
+      409,
+      subject === "SELF"
+        ? `Bạn đã tham gia tối đa ${MAX_TEAMS_PER_USER} đội bóng. Hãy rời một đội trước khi tham gia hoặc tạo đội mới.`
+        : `Người dùng này đã tham gia tối đa ${MAX_TEAMS_PER_USER} đội bóng.`,
+      "MAX_TEAMS_LIMIT_REACHED",
+    );
+  }
+}
 
 interface Requester {
   id: string;
@@ -32,6 +57,9 @@ const publicUserSelect = {
 
 export async function createTeam(captainId: string, input: CreateTeamInput) {
   return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${captainId}::text, 1))`;
+    await assertUnderTeamLimit(tx, captainId, "SELF");
+
     const team = await tx.team.create({
       data: {
         name: input.name,
@@ -242,6 +270,9 @@ export async function addTeamMember(
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${targetUser.id}::text, 1))`;
+    await assertUnderTeamLimit(tx, targetUser.id, "TARGET");
+
     const member = await tx.teamMember.create({
       data: {
         teamId: team.id,
@@ -321,4 +352,312 @@ export async function removeTeamMember(
   });
 
   return { removed: true, teamId: team.id, userId: targetUserId };
+}
+
+export async function inviteTeamMember(
+  teamId: string,
+  requester: Requester,
+  input: AddTeamMemberInput,
+) {
+  const team = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: { id: true, name: true, captainId: true },
+  });
+  if (!team) {
+    throw new AppError(404, "Không tìm thấy đội bóng", "NOT_FOUND");
+  }
+  if (requester.role !== UserRole.ADMIN && team.captainId !== requester.id) {
+    throw new AppError(
+      403,
+      "Chỉ đội trưởng mới có quyền gửi lời mời vào đội",
+      "FORBIDDEN",
+    );
+  }
+
+  const targetUser = await prisma.user.findFirst({
+    where: input.userId
+      ? { id: input.userId }
+      : { email: { equals: input.email!, mode: "insensitive" } },
+    select: { id: true, fullName: true, email: true, status: true },
+  });
+  if (!targetUser) {
+    throw new AppError(404, "Không tìm thấy người dùng", "USER_NOT_FOUND");
+  }
+  if (targetUser.status !== UserStatus.ACTIVE) {
+    throw new AppError(
+      400,
+      "Tài khoản người dùng hiện không hoạt động",
+      "USER_NOT_ACTIVE",
+    );
+  }
+
+  const existingMember = await prisma.teamMember.findUnique({
+    where: { teamId_userId: { teamId: team.id, userId: targetUser.id } },
+  });
+  if (existingMember) {
+    throw new AppError(
+      409,
+      "Người dùng đã là thành viên của đội",
+      "ALREADY_TEAM_MEMBER",
+    );
+  }
+
+  await assertUnderTeamLimit(prisma, targetUser.id, "TARGET");
+
+  const existingInvite = await prisma.teamInvitation.findUnique({
+    where: {
+      teamId_invitedUserId: { teamId: team.id, invitedUserId: targetUser.id },
+    },
+  });
+  if (existingInvite?.status === TeamInvitationStatus.PENDING) {
+    throw new AppError(
+      409,
+      "Đã có lời mời đang chờ người này phản hồi",
+      "INVITATION_ALREADY_PENDING",
+    );
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    const invitation = await tx.teamInvitation.upsert({
+      where: {
+        teamId_invitedUserId: {
+          teamId: team.id,
+          invitedUserId: targetUser.id,
+        },
+      },
+      update: {
+        invitedById: requester.id,
+        status: TeamInvitationStatus.PENDING,
+        respondedAt: null,
+      },
+      create: {
+        teamId: team.id,
+        invitedUserId: targetUser.id,
+        invitedById: requester.id,
+        status: TeamInvitationStatus.PENDING,
+      },
+      include: {
+        invitedUser: {
+          select: { ...publicUserSelect, email: true },
+        },
+        team: {
+          select: {
+            id: true,
+            name: true,
+            skillLevel: true,
+            area: true,
+            jerseyColor: true,
+            _count: { select: { members: true } },
+          },
+        },
+      },
+    });
+
+    const notification = await createNotificationInTx(tx, {
+      userId: targetUser.id,
+      type: "TEAM_INVITATION",
+      title: "Lời mời tham gia đội bóng",
+      body: `Đội trưởng mời bạn gia nhập đội ${team.name}. Chạm để đồng ý hoặc từ chối.`,
+      data: { teamId: team.id, invitationId: invitation.id },
+    });
+
+    return { invitation, notification };
+  });
+
+  emitNotification(result.notification);
+  return result.invitation;
+}
+
+export async function listMyTeamInvitations(userId: string) {
+  return prisma.teamInvitation.findMany({
+    where: {
+      invitedUserId: userId,
+      status: TeamInvitationStatus.PENDING,
+    },
+    orderBy: { createdAt: "desc" },
+    include: {
+      team: {
+        select: {
+          id: true,
+          name: true,
+          logoUrl: true,
+          jerseyColor: true,
+          skillLevel: true,
+          area: true,
+          captainId: true,
+          _count: { select: { members: true } },
+        },
+      },
+      invitedBy: { select: { id: true, fullName: true } },
+    },
+  });
+}
+
+export async function listTeamInvitations(
+  teamId: string,
+  requester: Requester,
+) {
+  const team = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: { id: true, captainId: true },
+  });
+  if (!team) {
+    throw new AppError(404, "Không tìm thấy đội bóng", "NOT_FOUND");
+  }
+  if (requester.role !== UserRole.ADMIN && team.captainId !== requester.id) {
+    throw new AppError(
+      403,
+      "Chỉ đội trưởng mới có quyền xem danh sách lời mời của đội",
+      "FORBIDDEN",
+    );
+  }
+
+  return prisma.teamInvitation.findMany({
+    where: {
+      teamId,
+      status: TeamInvitationStatus.PENDING,
+    },
+    orderBy: { createdAt: "desc" },
+    include: {
+      invitedUser: {
+        select: { ...publicUserSelect, email: true },
+      },
+    },
+  });
+}
+
+export async function respondTeamInvitation(
+  invitationId: string,
+  requester: Requester,
+  action: "ACCEPT" | "REJECT",
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    const invitation = await tx.teamInvitation.findUnique({
+      where: { id: invitationId },
+      include: {
+        team: { select: { id: true, name: true, captainId: true } },
+        invitedUser: { select: { id: true, fullName: true } },
+      },
+    });
+    if (!invitation) {
+      throw new AppError(404, "Không tìm thấy lời mời", "NOT_FOUND");
+    }
+    if (invitation.invitedUserId !== requester.id) {
+      throw new AppError(
+        403,
+        "Bạn không có quyền phản hồi lời mời này",
+        "FORBIDDEN",
+      );
+    }
+    if (invitation.status !== TeamInvitationStatus.PENDING) {
+      throw new AppError(
+        400,
+        "Lời mời này đã được xử lý hoặc đã bị hủy",
+        "INVALID_INVITATION_STATUS",
+      );
+    }
+
+    if (action === "REJECT") {
+      const updated = await tx.teamInvitation.update({
+        where: { id: invitation.id },
+        data: {
+          status: TeamInvitationStatus.REJECTED,
+          respondedAt: new Date(),
+        },
+      });
+
+      const notification = await createNotificationInTx(tx, {
+        userId: invitation.team.captainId,
+        type: "TEAM_INVITATION_REJECTED",
+        title: "Lời mời vào đội bị từ chối",
+        body: `${invitation.invitedUser.fullName} đã từ chối gia nhập đội ${invitation.team.name}.`,
+        data: { teamId: invitation.team.id, invitationId: invitation.id },
+      });
+
+      return { invitation: updated, notification };
+    }
+
+    // ACCEPT: khóa theo userId để chống vượt quá 5 đội khi bấm đồng ý đồng thời
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requester.id}::text, 1))`;
+    await assertUnderTeamLimit(tx, requester.id, "SELF");
+
+    const alreadyMember = await tx.teamMember.findUnique({
+      where: {
+        teamId_userId: {
+          teamId: invitation.team.id,
+          userId: requester.id,
+        },
+      },
+    });
+    if (!alreadyMember) {
+      await tx.teamMember.create({
+        data: {
+          teamId: invitation.team.id,
+          userId: requester.id,
+          role: TeamRole.MEMBER,
+        },
+      });
+    }
+
+    const updated = await tx.teamInvitation.update({
+      where: { id: invitation.id },
+      data: {
+        status: TeamInvitationStatus.ACCEPTED,
+        respondedAt: new Date(),
+      },
+    });
+
+    const notification = await createNotificationInTx(tx, {
+      userId: invitation.team.captainId,
+      type: "TEAM_INVITATION_ACCEPTED",
+      title: "Thành viên mới gia nhập đội",
+      body: `${invitation.invitedUser.fullName} đã đồng ý gia nhập đội ${invitation.team.name}.`,
+      data: { teamId: invitation.team.id, invitationId: invitation.id },
+    });
+
+    return { invitation: updated, notification };
+  });
+
+  emitNotification(result.notification);
+  return result.invitation;
+}
+
+export async function cancelTeamInvitation(
+  teamId: string,
+  invitationId: string,
+  requester: Requester,
+) {
+  const team = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: { id: true, captainId: true },
+  });
+  if (!team) {
+    throw new AppError(404, "Không tìm thấy đội bóng", "NOT_FOUND");
+  }
+  if (requester.role !== UserRole.ADMIN && team.captainId !== requester.id) {
+    throw new AppError(
+      403,
+      "Chỉ đội trưởng mới có quyền hủy lời mời",
+      "FORBIDDEN",
+    );
+  }
+
+  const invitation = await prisma.teamInvitation.findUnique({
+    where: { id: invitationId },
+  });
+  if (!invitation || invitation.teamId !== teamId) {
+    throw new AppError(404, "Không tìm thấy lời mời", "NOT_FOUND");
+  }
+  if (invitation.status !== TeamInvitationStatus.PENDING) {
+    throw new AppError(
+      400,
+      "Chỉ có thể hủy lời mời đang chờ phản hồi",
+      "INVALID_INVITATION_STATUS",
+    );
+  }
+
+  return prisma.teamInvitation.update({
+    where: { id: invitationId },
+    data: { status: TeamInvitationStatus.CANCELLED, respondedAt: new Date() },
+  });
 }

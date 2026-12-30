@@ -12,10 +12,12 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { OwnerScheduleView } from "@/components/owner/owner-schedule-view";
 import {
   listComplexesApi,
   type ComplexItem,
 } from "@/features/pitches/complexes.api";
+import { useAuthStore } from "@/store/auth.store";
 
 const DISTRICTS = [
   "Tất cả",
@@ -23,10 +25,21 @@ const DISTRICTS = [
   "Bình Thạnh",
   "Thủ Đức",
   "Quận 1",
+  "Quận 3",
   "Quận 7",
+  "Tân Bình",
+  "Phú Nhuận",
 ];
 
-export default function ComplexesTabScreen() {
+export default function HomeTabScreen() {
+  const role = useAuthStore((s) => s.user?.role);
+  if (role === "OWNER" || role === "ADMIN") {
+    return <OwnerScheduleView />;
+  }
+  return <PlayerComplexesScreen />;
+}
+
+function PlayerComplexesScreen() {
   const router = useRouter();
   const [district, setDistrict] = useState("Tất cả");
   const [searchInput, setSearchInput] = useState("");

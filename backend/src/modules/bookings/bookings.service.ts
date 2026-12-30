@@ -504,7 +504,7 @@ export async function getBookingById(
         orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
       },
       payments: { orderBy: { createdAt: "desc" } },
-      match: { select: { id: true, matchType: true, status: true } },
+      match: { select: { id: true, mode: true, status: true } },
     },
   });
 

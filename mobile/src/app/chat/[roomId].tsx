@@ -9,15 +9,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import Animated, {
+  useAnimatedKeyboard,
+  useAnimatedStyle,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   listChatMessagesApi,
   sendChatMessageApi,
@@ -65,11 +67,17 @@ export default function ChatRoomScreen() {
   const user = useAuthStore((state) => state.user);
   const accessToken = useAuthStore((state) => state.accessToken);
   const queryClient = useQueryClient();
+  const insets = useSafeAreaInsets();
+  const keyboard = useAnimatedKeyboard({
+    isStatusBarTranslucentAndroid: true,
+    isNavigationBarTranslucentAndroid: true,
+  });
+  const bottomSpacerStyle = useAnimatedStyle(() => ({
+    height: Math.max(keyboard.height.value, insets.bottom),
+  }));
   const queryKey = useMemo(() => ["chat", "messages", roomId] as const, [roomId]);
   const listRef = useRef<FlatList<RoomMessage>>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const initialScrollDone = useRef(false);
-  const newestId = useRef<string | null>(null);
   const [content, setContent] = useState("");
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
   const [typingName, setTypingName] = useState<string | null>(null);
@@ -99,15 +107,10 @@ export default function ChatRoomScreen() {
     () => [...serverMessages, ...optimistic],
     [serverMessages, optimistic],
   );
-
-  useEffect(() => {
-    const latest = messages[messages.length - 1];
-    if (!latest || latest.id.startsWith("pending:")) return;
-    if (newestId.current && newestId.current !== latest.id) {
-      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
-    }
-    newestId.current = latest.id;
-  }, [messages]);
+  const invertedMessages = useMemo<RoomMessage[]>(
+    () => [...messages].reverse(),
+    [messages],
+  );
 
   useEffect(() => {
     if (!accessToken || !roomId) return;
@@ -220,17 +223,15 @@ export default function ChatRoomScreen() {
       },
     ]);
     sendMutation.mutate({ text, tempId });
-    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+    requestAnimationFrame(() =>
+      listRef.current?.scrollToOffset({ offset: 0, animated: true }),
+    );
   }
 
   return (
-    <SafeAreaView style={styles.safe} edges={["bottom"]}>
+    <View style={styles.safe}>
       <Stack.Screen options={{ headerShown: true, title: "Phòng chat" }} />
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={0}
-      >
+      <View style={styles.flex}>
         {messagesQuery.isLoading ? (
           <View style={styles.center}>
             <ActivityIndicator size="large" color="#0F8A43" />
@@ -247,18 +248,15 @@ export default function ChatRoomScreen() {
         ) : (
           <FlatList
             ref={listRef}
-            data={messages}
+            data={invertedMessages}
+            inverted={invertedMessages.length > 0}
             keyExtractor={(item) => item.id}
-            contentContainerStyle={styles.list}
+            contentContainerStyle={
+              invertedMessages.length ? styles.list : styles.emptyList
+            }
             keyboardShouldPersistTaps="handled"
-            maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-            onContentSizeChange={() => {
-              if (!initialScrollDone.current && messages.length > 0) {
-                initialScrollDone.current = true;
-                listRef.current?.scrollToEnd({ animated: false });
-              }
-            }}
-            ListHeaderComponent={
+            keyboardDismissMode="interactive"
+            ListFooterComponent={
               messagesQuery.hasNextPage ? (
                 <Pressable
                   style={styles.older}
@@ -271,7 +269,7 @@ export default function ChatRoomScreen() {
                     <Text style={styles.olderText}>Tải tin nhắn cũ hơn</Text>
                   )}
                 </Pressable>
-              ) : messages.length ? (
+              ) : invertedMessages.length ? (
                 <Text style={styles.startText}>Đầu cuộc trò chuyện</Text>
               ) : undefined
             }
@@ -331,8 +329,9 @@ export default function ChatRoomScreen() {
             )}
           </Pressable>
         </View>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </View>
+      <Animated.View style={[styles.composerSpacer, bottomSpacerStyle]} />
+    </View>
   );
 }
 
@@ -340,7 +339,9 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: "#F5F7F6" },
   flex: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
-  list: { flexGrow: 1, justifyContent: "flex-end", padding: 14, gap: 8 },
+  list: { padding: 14, gap: 8 },
+  emptyList: { flexGrow: 1, justifyContent: "center", padding: 14 },
+  composerSpacer: { backgroundColor: "#FFFFFF" },
   older: { alignSelf: "center", paddingHorizontal: 14, paddingVertical: 9, marginBottom: 8 },
   olderText: { color: "#0F8A43", fontWeight: "700", fontSize: 13 },
   startText: { textAlign: "center", color: "#94A3B8", fontSize: 11, marginBottom: 8 },

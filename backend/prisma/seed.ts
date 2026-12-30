@@ -6,11 +6,10 @@ import {
   BookingSlotStatus,
   BookingSource,
   BookingStatus,
-  ChatRoomType,
   CostSplitType,
   MatchRequestStatus,
   MatchStatus,
-  MatchType,
+  MatchMode,
   PaymentProvider,
   PaymentStatus,
   PickupApplicationStatus,
@@ -398,6 +397,331 @@ async function main() {
   await seedPricingIfEmpty(pitch7A.id, 450000, 600000, 650000);
   await seedPricingIfEmpty(pitch5Sub.id, 220000, 320000, 360000);
 
+  // 6b. Thêm dữ liệu cụm sân APPROVED phủ khắp các quận TP.HCM
+  const extraComplexes: Array<{
+    name: string;
+    description: string;
+    address: string;
+    district: string;
+    lat: number;
+    lng: number;
+    openTime: string;
+    closeTime: string;
+    amenities: string[];
+    offPeak5: number;
+    peak5: number;
+    weekendPeak5: number;
+    offPeak7?: number;
+    peak7?: number;
+    weekendPeak7?: number;
+    includePitch7?: boolean;
+    surface?: PitchSurface;
+  }> = [
+    {
+      name: "Sân Bóng Quang Trung Arena",
+      description:
+        "Mặt cỏ FIFA mềm êm, hệ thống đèn LED chống chói, khu vực ngồi chờ thoáng mát.",
+      address: "685 Quang Trung, Phường 11, Gò Vấp",
+      district: "Gò Vấp",
+      lat: 10.8362,
+      lng: 106.6548,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Đèn LED", "Nước uống", "Phòng thay đồ"],
+      offPeak5: 230000,
+      peak5: 330000,
+      weekendPeak5: 380000,
+      includePitch7: true,
+      offPeak7: 420000,
+      peak7: 580000,
+      weekendPeak7: 640000,
+    },
+    {
+      name: "Sân Bóng Đá Thanh Đa",
+      description:
+        "Không gian mát mẻ ven sông, thích hợp đá giao hữu buổi chiều tối và cuối tuần.",
+      address: "27 Bình Quới, Phường 27, Bình Thạnh",
+      district: "Bình Thạnh",
+      lat: 10.8185,
+      lng: 106.7279,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Căng tin", "Đèn LED", "Cho thuê giày"],
+      offPeak5: 240000,
+      peak5: 360000,
+      weekendPeak5: 410000,
+      includePitch7: true,
+      offPeak7: 440000,
+      peak7: 620000,
+      weekendPeak7: 680000,
+    },
+    {
+      name: "Sân Bóng D2 Riverside",
+      description:
+        "Cụm sân trung tâm Bình Thạnh gần ngã tư Hàng Xanh, dễ hẹn kèo sau giờ làm.",
+      address: "112 Nguyễn Gia Trí, Phường 25, Bình Thạnh",
+      district: "Bình Thạnh",
+      lat: 10.8021,
+      lng: 106.7145,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Wifi miễn phí", "Phòng thay đồ", "Nước uống"],
+      offPeak5: 260000,
+      peak5: 390000,
+      weekendPeak5: 440000,
+      surface: PitchSurface.ARTIFICIAL_TURF,
+    },
+    {
+      name: "Sân Bóng Làng Đại Học",
+      description:
+        "Giá sinh viên dễ chịu, mặt sân thoát nước tốt, đông anh em cáp kèo mỗi tối.",
+      address: "18 Đường Võ Trường Toản, Linh Trung, Thủ Đức",
+      district: "Thủ Đức",
+      lat: 10.8704,
+      lng: 106.8031,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Căng tin", "Nước uống"],
+      offPeak5: 180000,
+      peak5: 280000,
+      weekendPeak5: 320000,
+      includePitch7: true,
+      offPeak7: 340000,
+      peak7: 490000,
+      weekendPeak7: 550000,
+    },
+    {
+      name: "Sân Bóng Hiệp Bình Chánh",
+      description:
+        "Sân cỏ nhân tạo mới thay cuối năm, có mái che khu vực nghỉ giữa hiệp.",
+      address: "320 Phạm Văn Đồng, Hiệp Bình Chánh, Thủ Đức",
+      district: "Thủ Đức",
+      lat: 10.8271,
+      lng: 106.7204,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Đèn LED", "Phòng thay đồ", "Wifi miễn phí"],
+      offPeak5: 220000,
+      peak5: 340000,
+      weekendPeak5: 380000,
+    },
+    {
+      name: "Sân Bóng Tao Đàn Mini",
+      description:
+        "Nằm ngay trung tâm Quận 1, di chuyển thuận tiện, mặt sân Futsal chuẩn thi đấu.",
+      address: "01 Huyền Trân Công Chúa, Bến Thành, Quận 1",
+      district: "Quận 1",
+      lat: 10.7745,
+      lng: 106.6929,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Đèn LED", "Phòng thay đồ", "Cho thuê giày"],
+      offPeak5: 320000,
+      peak5: 480000,
+      weekendPeak5: 540000,
+      surface: PitchSurface.FUTSAL,
+    },
+    {
+      name: "Sân Bóng Cầu Ông Lãnh",
+      description:
+        "Sân 5 người và sân 7 ghép ngay trung tâm, phù hợp team văn phòng Quận 1.",
+      address: "156 Võ Văn Kiệt, Cầu Ông Lãnh, Quận 1",
+      district: "Quận 1",
+      lat: 10.7618,
+      lng: 106.6956,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Căng tin", "Nước uống", "Wifi miễn phí"],
+      offPeak5: 300000,
+      peak5: 450000,
+      weekendPeak5: 500000,
+      includePitch7: true,
+      offPeak7: 550000,
+      peak7: 780000,
+      weekendPeak7: 850000,
+    },
+    {
+      name: "Sân Bóng Kỳ Đồng Park",
+      description:
+        "Khu sân sạch đẹp ngay Quận 3, bãi giữ xe rộng rãi, an ninh tốt.",
+      address: "24 Kỳ Đồng, Phường 9, Quận 3",
+      district: "Quận 3",
+      lat: 10.7819,
+      lng: 106.6805,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Đèn LED", "Phòng thay đồ", "Nước uống"],
+      offPeak5: 290000,
+      peak5: 430000,
+      weekendPeak5: 490000,
+    },
+    {
+      name: "Sân Bóng Phú Mỹ Hưng Arena",
+      description:
+        "Cụm sân tiêu chuẩn cao tại Quận 7, cỏ nhân tạo dày êm, ánh sáng cực đều.",
+      address: "88 Nguyễn Văn Linh, Tân Phong, Quận 7",
+      district: "Quận 7",
+      lat: 10.7297,
+      lng: 106.7061,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: [
+        "Bãi giữ xe",
+        "Đèn LED",
+        "Căng tin",
+        "Phòng thay đồ",
+        "Wifi miễn phí",
+      ],
+      offPeak5: 280000,
+      peak5: 420000,
+      weekendPeak5: 480000,
+      includePitch7: true,
+      offPeak7: 520000,
+      peak7: 720000,
+      weekendPeak7: 800000,
+    },
+    {
+      name: "Sân Bóng Nam Sài Gòn",
+      description:
+        "Mặt sân thoáng rộng, có khu vực để ô tô và xe máy miễn phí.",
+      address: "412 Huỳnh Tấn Phát, Bình Thuận, Quận 7",
+      district: "Quận 7",
+      lat: 10.7438,
+      lng: 106.7302,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Nước uống", "Đèn LED"],
+      offPeak5: 240000,
+      peak5: 360000,
+      weekendPeak5: 400000,
+    },
+    {
+      name: "Sân Bóng Cộng Hòa Turf",
+      description:
+        "Sân gần sân bay Tân Sơn Nhất, dễ di chuyển từ Tân Bình và Phú Nhuận.",
+      address: "205 Cộng Hòa, Phường 13, Tân Bình",
+      district: "Tân Bình",
+      lat: 10.8016,
+      lng: 106.6475,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Đèn LED", "Căng tin", "Phòng thay đồ"],
+      offPeak5: 260000,
+      peak5: 380000,
+      weekendPeak5: 430000,
+      includePitch7: true,
+      offPeak7: 480000,
+      peak7: 650000,
+      weekendPeak7: 720000,
+    },
+    {
+      name: "Sân Bóng Rạch Miễu Mini",
+      description:
+        "Nằm cạnh khu thể thao Rạch Miễu, sân đẹp, có khu vực uống nước mát mẻ.",
+      address: "01 Hoa Phượng, Phường 2, Phú Nhuận",
+      district: "Phú Nhuận",
+      lat: 10.7995,
+      lng: 106.6889,
+      openTime: "06:00",
+      closeTime: "23:00",
+      amenities: ["Bãi giữ xe", "Đèn LED", "Nước uống", "Cho thuê giày"],
+      offPeak5: 270000,
+      peak5: 400000,
+      weekendPeak5: 460000,
+    },
+  ];
+
+  for (const cfg of extraComplexes) {
+    let complex = await prisma.pitchComplex.findFirst({
+      where: { name: cfg.name, ownerId: owner.id },
+    });
+    if (!complex) {
+      complex = await prisma.pitchComplex.create({
+        data: {
+          ownerId: owner.id,
+          name: cfg.name,
+          description: cfg.description,
+          address: cfg.address,
+          district: cfg.district,
+          city: "TP. Hồ Chí Minh",
+          lat: cfg.lat,
+          lng: cfg.lng,
+          openTime: cfg.openTime,
+          closeTime: cfg.closeTime,
+          amenities: cfg.amenities,
+          imageUrls: [],
+          approvalStatus: ApprovalStatus.APPROVED,
+        },
+      });
+    }
+
+    const p5a = await prisma.pitch.upsert({
+      where: { complexId_name: { complexId: complex.id, name: "Sân 5A" } },
+      update: {},
+      create: {
+        complexId: complex.id,
+        name: "Sân 5A",
+        pitchType: 5,
+        surface: cfg.surface ?? PitchSurface.ARTIFICIAL_TURF,
+        isActive: true,
+      },
+    });
+    const p5b = await prisma.pitch.upsert({
+      where: { complexId_name: { complexId: complex.id, name: "Sân 5B" } },
+      update: {},
+      create: {
+        complexId: complex.id,
+        name: "Sân 5B",
+        pitchType: 5,
+        surface: cfg.surface ?? PitchSurface.ARTIFICIAL_TURF,
+        isActive: true,
+      },
+    });
+
+    await seedPricingIfEmpty(p5a.id, cfg.offPeak5, cfg.peak5, cfg.weekendPeak5);
+    await seedPricingIfEmpty(p5b.id, cfg.offPeak5, cfg.peak5, cfg.weekendPeak5);
+
+    if (cfg.includePitch7 && cfg.offPeak7 && cfg.peak7 && cfg.weekendPeak7) {
+      const p7 = await prisma.pitch.upsert({
+        where: { complexId_name: { complexId: complex.id, name: "Sân 7A" } },
+        update: {},
+        create: {
+          complexId: complex.id,
+          name: "Sân 7A",
+          pitchType: 7,
+          surface: cfg.surface ?? PitchSurface.ARTIFICIAL_TURF,
+          isActive: true,
+        },
+      });
+      await seedPricingIfEmpty(
+        p7.id,
+        cfg.offPeak7,
+        cfg.peak7,
+        cfg.weekendPeak7,
+      );
+      await prisma.pitchLink.upsert({
+        where: {
+          parentPitchId_childPitchId: {
+            parentPitchId: p7.id,
+            childPitchId: p5a.id,
+          },
+        },
+        update: {},
+        create: { parentPitchId: p7.id, childPitchId: p5a.id },
+      });
+      await prisma.pitchLink.upsert({
+        where: {
+          parentPitchId_childPitchId: {
+            parentPitchId: p7.id,
+            childPitchId: p5b.id,
+          },
+        },
+        update: {},
+        create: { parentPitchId: p7.id, childPitchId: p5b.id },
+      });
+    }
+  }
+
   // 7. Booking demo PM-DEMO-001 trên Sân 7A (1 slot chính + 2 slot khóa chéo Sân 5A, 5B)
   const existingBooking = await prisma.booking.findUnique({
     where: { bookingCode: "PM-DEMO-001" },
@@ -469,11 +793,11 @@ async function main() {
           bookingId: booking.id,
           creatorId: captain1.id,
           hostTeamId: team1.id,
-          matchType: MatchType.BOTH,
+          mode: MatchMode.VERSUS_TEAM,
           skillLevel: SkillLevel.INTERMEDIATE,
           jerseyColor: "Đỏ",
           costSplitType: CostSplitType.SPLIT_50_50,
-          status: MatchStatus.OPEN,
+          status: MatchStatus.LOOKING_FOR_OPPONENT,
           description:
             "Tìm kèo giao hữu nhẹ nhàng, thiếu thêm 3 anh em đá phụ.",
         },
@@ -513,17 +837,13 @@ async function main() {
         },
       });
 
-      await tx.chatRoom.create({
-        data: { matchId: match.id, type: ChatRoomType.FRIENDLY },
-      });
-
-      const pickupRoom = await tx.chatRoom.create({
-        data: { matchId: match.id, type: ChatRoomType.PICKUP },
+      const chatRoom = await tx.chatRoom.create({
+        data: { matchId: match.id },
       });
 
       await tx.chatMessage.create({
         data: {
-          roomId: pickupRoom.id,
+          roomId: chatRoom.id,
           senderId: captain1.id,
           content: "Chào anh em vãng lai, 17h45 có mặt ở Sân 7A nhé!",
         },

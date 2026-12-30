@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import {
   ApprovalStatus,
   BookingSlotStatus,
@@ -288,6 +289,7 @@ export async function getComplexAvailability(
             endAt: { gt: dayStart },
           },
           select: {
+            bookingId: true,
             pitchId: true,
             startAt: true,
             endAt: true,
@@ -328,16 +330,30 @@ export async function getComplexAvailability(
         );
         const rule = findRuleForMinute(pitch.pricingRules, dayOfWeek, m);
 
+        const primaryOverlap = overlapping.find((o) => !o.isLinkedBlock);
+        const linkedOverlap = overlapping.find((o) => o.isLinkedBlock);
+
         let status: "AVAILABLE" | "BOOKED" | "BLOCKED_LINKED" | "PAST";
+        let groupBookingId: string | null = null;
         if (sMs <= nowMs) {
           status = "PAST";
-        } else if (overlapping.some((o) => !o.isLinkedBlock)) {
+        } else if (primaryOverlap) {
           status = "BOOKED";
-        } else if (overlapping.some((o) => o.isLinkedBlock)) {
+          groupBookingId = primaryOverlap.bookingId;
+        } else if (linkedOverlap) {
           status = "BLOCKED_LINKED";
+          groupBookingId = linkedOverlap.bookingId;
         } else {
           status = "AVAILABLE";
         }
+
+        const bookingGroupKey = groupBookingId
+          ? crypto
+              .createHash("sha256")
+              .update(groupBookingId)
+              .digest("hex")
+              .slice(0, 12)
+          : null;
 
         grid.push({
           startTime: formatMinutesToHHmm(m),
@@ -345,6 +361,7 @@ export async function getComplexAvailability(
           startAt: slotStart.toISOString(),
           endAt: slotEnd.toISOString(),
           status,
+          bookingGroupKey,
           pricePerHour: rule?.pricePerHour ?? null,
           slotPrice: rule ? Math.round(rule.pricePerHour / 2) : null,
         });

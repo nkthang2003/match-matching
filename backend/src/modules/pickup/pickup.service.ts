@@ -5,9 +5,7 @@ import {
   emitNotifications,
 } from "../notifications/notifications.emitter";
 import {
-  ChatRoomType,
   MatchStatus,
-  MatchType,
   PickupApplicationStatus,
   PickupPostStatus,
   Prisma,
@@ -48,7 +46,9 @@ const pickupMatchSelect = {
   id: true,
   creatorId: true,
   bookingId: true,
-  matchType: true,
+  hostTeamId: true,
+  opponentTeamId: true,
+  mode: true,
   skillLevel: true,
   jerseyColor: true,
   costSplitType: true,
@@ -56,6 +56,9 @@ const pickupMatchSelect = {
   description: true,
   creator: { select: publicUserSelect },
   hostTeam: { select: { id: true, name: true, jerseyColor: true, area: true } },
+  opponentTeam: {
+    select: { id: true, name: true, jerseyColor: true, area: true },
+  },
   booking: {
     select: {
       id: true,
@@ -83,10 +86,7 @@ const pickupMatchSelect = {
       },
     },
   },
-  chatRooms: {
-    where: { type: ChatRoomType.PICKUP },
-    select: { id: true, type: true },
-  },
+  chatRoom: { select: { id: true } },
 } satisfies Prisma.MatchSelect;
 
 export async function createPickupPost(
@@ -106,7 +106,7 @@ export async function createPickupPost(
       select: {
         id: true,
         creatorId: true,
-        matchType: true,
+        mode: true,
         status: true,
       },
     });
@@ -143,13 +143,6 @@ export async function createPickupPost(
       );
     }
 
-    if (match.matchType === MatchType.FRIENDLY) {
-      await tx.match.update({
-        where: { id: match.id },
-        data: { matchType: MatchType.BOTH },
-      });
-    }
-
     const post = await tx.pickupPost.create({
       data: {
         matchId: match.id,
@@ -162,17 +155,6 @@ export async function createPickupPost(
       },
     });
 
-    await tx.chatRoom.upsert({
-      where: {
-        matchId_type: { matchId: match.id, type: ChatRoomType.PICKUP },
-      },
-      update: {},
-      create: {
-        matchId: match.id,
-        type: ChatRoomType.PICKUP,
-      },
-    });
-
     return tx.pickupPost.findUniqueOrThrow({
       where: { id: post.id },
       include: { match: { select: pickupMatchSelect } },
@@ -182,7 +164,13 @@ export async function createPickupPost(
 
 export async function listPickupPosts(query: ListPickupPostsQuery) {
   const matchWhere: Prisma.MatchWhereInput = {
-    status: { not: MatchStatus.CANCELLED },
+    status: {
+      in: [
+        MatchStatus.LOOKING_FOR_OPPONENT,
+        MatchStatus.SCHEDULED,
+        MatchStatus.IN_PROGRESS,
+      ],
+    },
     ...(query.skillLevel ? { skillLevel: query.skillLevel } : {}),
     ...(query.district || query.date
       ? {
@@ -292,7 +280,7 @@ export async function updatePickupPost(
 
     const post = await tx.pickupPost.findUnique({
       where: { id: postId },
-      include: { match: { select: { creatorId: true } } },
+      include: { match: { select: { creatorId: true, status: true } } },
     });
     if (!post) {
       throw new AppError(404, "Không tìm thấy bài tuyển vãng lai", "NOT_FOUND");
@@ -321,6 +309,16 @@ export async function updatePickupPost(
     if (input.status === PickupPostStatus.CLOSED) {
       nextStatus = PickupPostStatus.CLOSED;
     } else if (input.status === PickupPostStatus.OPEN) {
+      if (
+        post.match.status === MatchStatus.CANCELLED ||
+        post.match.status === MatchStatus.COMPLETED
+      ) {
+        throw new AppError(
+          400,
+          "Không thể mở lại tuyển vãng lai cho kèo đã hủy hoặc đã kết thúc",
+          "INVALID_MATCH_STATUS",
+        );
+      }
       nextStatus =
         post.approvedCount >= nextTotalNeeded
           ? PickupPostStatus.FULL
@@ -375,7 +373,15 @@ export async function applyToPickupPost(
     const post = await tx.pickupPost.findUnique({
       where: { id: postId },
       include: {
-        match: { select: { id: true, creatorId: true, status: true } },
+        match: {
+          select: {
+            id: true,
+            creatorId: true,
+            hostTeamId: true,
+            opponentTeamId: true,
+            status: true,
+          },
+        },
       },
     });
     if (!post) {
@@ -397,6 +403,28 @@ export async function applyToPickupPost(
         400,
         "Chủ kèo không thể tự đăng ký vãng lai vào bài của mình",
         "HOST_CANNOT_APPLY",
+      );
+    }
+
+    const participatingTeamIds = [
+      post.match.hostTeamId,
+      post.match.opponentTeamId,
+    ].filter((teamId): teamId is string => teamId !== null);
+    const participatingMembership =
+      participatingTeamIds.length > 0
+        ? await tx.teamMember.findFirst({
+            where: {
+              userId,
+              teamId: { in: participatingTeamIds },
+            },
+            select: { teamId: true },
+          })
+        : null;
+    if (participatingMembership) {
+      throw new AppError(
+        400,
+        "Bạn đã là thành viên của đội tham gia kèo nên không cần đăng ký vãng lai",
+        "TEAM_MEMBER_CANNOT_APPLY",
       );
     }
 
@@ -455,11 +483,22 @@ export async function applyToPickupPost(
       nextAppStatus = PickupApplicationStatus.PENDING;
     }
 
+    const normalizedPositions = Array.from(
+      new Set(
+        input.positions && input.positions.length > 0
+          ? input.positions
+          : input.position
+            ? [input.position]
+            : [],
+      ),
+    );
+
     const application = existing
       ? await tx.pickupApplication.update({
           where: { id: existing.id },
           data: {
-            position: input.position ?? null,
+            position: normalizedPositions[0] ?? null,
+            positions: normalizedPositions,
             note: input.note ?? null,
             status: nextAppStatus,
             confirmedAt,
@@ -470,7 +509,8 @@ export async function applyToPickupPost(
           data: {
             pickupPostId: post.id,
             userId,
-            position: input.position,
+            position: normalizedPositions[0] ?? null,
+            positions: normalizedPositions,
             note: input.note,
             status: nextAppStatus,
             confirmedAt,
@@ -693,6 +733,9 @@ export async function reviewPickupApplication(
           `Không thể từ chối đơn ở trạng thái ${app.status}`,
           "INVALID_APPLICATION_STATUS",
         );
+      }
+      if (post.status === PickupPostStatus.CLOSED) {
+        throw new AppError(400, "Bài tuyển đã đóng", "PICKUP_POST_CLOSED");
       }
 
       if (app.status === PickupApplicationStatus.APPROVED) {

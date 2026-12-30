@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MatchMax · Trang Quản Trị Admin</title>
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="login-view" class="login-screen hidden">
+      <div class="login-bg-glow login-glow-1"></div>
+      <div class="login-bg-glow login-glow-2"></div>
+      <div class="login-card">
+        <div class="brand-badge">
+          <img src="./logo.png" alt="MatchMax" class="brand-badge-logo" />
+          <span>MATCHMAX ADMIN</span>
+        </div>
+        <h1>Đăng nhập vận hành</h1>
+        <p class="login-sub">
+          Quản trị cụm sân, chủ sân, cầu thủ, kèo bóng và đơn đặt sân trên toàn hệ thống.
+        </p>
+
+        <form id="login-form" class="form-stack">
+          <label class="field">
+            <span>Email quản trị</span>
+            <input
+              id="login-email"
+              type="email"
+              placeholder="admin@pitchmatch.vn"
+              autocomplete="username"
+              required
+            />
+          </label>
+          <label class="field">
+            <span>Mật khẩu</span>
+            <input
+              id="login-password"
+              type="password"
+              placeholder="Nhập mật khẩu"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+          <div id="login-error" class="alert alert-error hidden"></div>
+          <button id="login-submit" type="submit" class="btn btn-primary btn-lg">
+            Đăng nhập Admin
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <div id="app-shell" class="app-shell hidden">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-brand">
+          <img src="./logo.png" alt="MatchMax" class="logo-mark" />
+          <div>
+            <div class="brand-title">MatchMax</div>
+            <div class="brand-sub">Admin Console</div>
+          </div>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-item active" data-page="overview">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+            </svg>
+            <span>Tổng quan</span>
+          </button>
+          <button class="nav-item" data-page="complexes">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 10.5L12 4l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path>
+              <path d="M9 21v-6h6v6"></path>
+            </svg>
+            <span>Cụm sân & Sân</span>
+            <span id="nav-pending-badge" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-page="users">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            <span>Chủ sân & Cầu thủ</span>
+          </button>
+          <button class="nav-item" data-page="matches">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 3a9 9 0 0 0 0 18M3 12h18"></path>
+            </svg>
+            <span>Kèo bóng</span>
+          </button>
+          <button class="nav-item" data-page="bookings">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+              <path d="M16 2v4M8 2v4M3 10h18"></path>
+            </svg>
+            <span>Đơn đặt sân</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="admin-profile">
+            <div id="admin-avatar" class="admin-avatar">A</div>
+            <div class="admin-meta">
+              <div id="admin-name" class="admin-name">Admin</div>
+              <div id="admin-email" class="admin-email">admin@pitchmatch.vn</div>
+            </div>
+          </div>
+          <button id="logout-btn" class="btn btn-outline-light btn-sm">
+            Đăng xuất
+          </button>
+        </div>
+      </aside>
+
+      <div id="sidebar-overlay" class="sidebar-overlay hidden"></div>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="menu-toggle" class="icon-btn mobile-only" aria-label="Mở menu">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M3 6h18M3 12h18M3 18h18"></path>
+              </svg>
+            </button>
+            <div>
+              <h2 id="page-title">Tổng quan</h2>
+              <p id="page-subtitle" class="page-subtitle">Theo dõi toàn bộ hoạt động hệ thống MatchMax</p>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <button id="refresh-btn" class="btn btn-ghost btn-sm">
+              ↻ Làm mới
+            </button>
+          </div>
+        </header>
+
+        <section id="page-content" class="page-content"></section>
+      </main>
+    </div>
+
+    <div id="modal-root" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="modal-title">Chi tiết</h3>
+          <button id="modal-close" class="icon-btn" aria-label="Đóng">✕</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="toast-root" class="toast-root"></div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

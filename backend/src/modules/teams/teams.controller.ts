@@ -66,3 +66,67 @@ export async function removeTeamMemberController(req: Request, res: Response) {
   const result = await teamsService.removeTeamMember(id, userId, req.user);
   res.status(200).json(result);
 }
+
+export async function inviteTeamMemberController(req: Request, res: Response) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { id } = res.locals.validated.params as { id: string };
+  const invitation = await teamsService.inviteTeamMember(
+    id,
+    req.user,
+    req.body as AddTeamMemberInput,
+  );
+  res.status(201).json({ invitation });
+}
+
+export async function listMyTeamInvitationsController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const items = await teamsService.listMyTeamInvitations(req.user.id);
+  res.status(200).json({ items });
+}
+
+export async function listTeamInvitationsController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { id } = res.locals.validated.params as { id: string };
+  const items = await teamsService.listTeamInvitations(id, req.user);
+  res.status(200).json({ items });
+}
+
+export async function respondTeamInvitationController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { invitationId } = res.locals.validated.params as {
+    invitationId: string;
+  };
+  const { action } = req.body as { action: "ACCEPT" | "REJECT" };
+  const invitation = await teamsService.respondTeamInvitation(
+    invitationId,
+    req.user,
+    action,
+  );
+  res.status(200).json({ invitation });
+}
+
+export async function cancelTeamInvitationController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { id, invitationId } = res.locals.validated.params as {
+    id: string;
+    invitationId: string;
+  };
+  const invitation = await teamsService.cancelTeamInvitation(
+    id,
+    invitationId,
+    req.user,
+  );
+  res.status(200).json({ invitation });
+}

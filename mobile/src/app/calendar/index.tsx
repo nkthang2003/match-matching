@@ -31,6 +31,7 @@ import {
   requestReminderPermission,
   scheduleLocalReminder,
 } from "@/utils/notifications";
+import { matchStatusLabel } from "@/utils/format";
 
 const FILTERS: { label: string; value: CalendarEventType | "ALL" }[] = [
   { label: "Tất cả", value: "ALL" },
@@ -358,7 +359,7 @@ function EventCard({
           <View style={[styles.typeBadge, { backgroundColor: `${color}18` }]}>
             <Text style={[styles.typeText, { color }]}>{eventLabel(event.eventType)}</Text>
           </View>
-          <Text style={styles.status}>{event.status}</Text>
+          <Text style={styles.status}>{event.eventType === "MATCH" ? matchStatusLabel(event.status) : event.status}</Text>
         </View>
         <Text style={styles.eventTitle}>{event.title}</Text>
         <Text style={styles.eventTime}>

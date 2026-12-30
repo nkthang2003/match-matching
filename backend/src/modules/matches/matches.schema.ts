@@ -1,8 +1,8 @@
 import {
   AttendanceResponse,
   CostSplitType,
+  MatchMode,
   MatchStatus,
-  MatchType,
   PlayerPosition,
   SkillLevel,
 } from "@prisma/client";
@@ -26,53 +26,20 @@ export const pickupConfigSchema = z.object({
   note: z.string().trim().max(500).optional(),
 });
 
-export const createMatchSchema = z
-  .object({
-    bookingId: z.uuid("ID đơn đặt sân không hợp lệ").optional(),
-    hostTeamId: z.uuid("ID đội chủ nhà không hợp lệ").optional(),
-    matchType: z.enum(MatchType),
-    skillLevel: z.enum(SkillLevel).default(SkillLevel.INTERMEDIATE),
-    jerseyColor: z.string().trim().min(1).max(40).optional(),
-    costSplitType: z.enum(CostSplitType).default(CostSplitType.SPLIT_50_50),
-    description: z.string().trim().max(1000).optional(),
-    pickup: pickupConfigSchema.optional(),
-  })
-  .superRefine((data, ctx) => {
-    if (
-      (data.matchType === MatchType.FRIENDLY ||
-        data.matchType === MatchType.BOTH) &&
-      !data.hostTeamId
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["hostTeamId"],
-        message: "Kèo giao hữu (FRIENDLY hoặc BOTH) bắt buộc chọn đội chủ nhà",
-      });
-    }
-    if (
-      (data.matchType === MatchType.PICKUP ||
-        data.matchType === MatchType.BOTH) &&
-      !data.pickup
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["pickup"],
-        message:
-          "Kèo tuyển vãng lai (PICKUP hoặc BOTH) bắt buộc truyền cấu hình pickup",
-      });
-    }
-    if (data.matchType === MatchType.FRIENDLY && data.pickup) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["pickup"],
-        message: "Kèo FRIENDLY thuần không nhận trường pickup (hãy dùng BOTH)",
-      });
-    }
-  });
+export const createMatchSchema = z.object({
+  bookingId: z.uuid("ID đơn đặt sân không hợp lệ"),
+  hostTeamId: z.uuid("ID đội chủ nhà không hợp lệ"),
+  mode: z.enum(MatchMode),
+  skillLevel: z.enum(SkillLevel).default(SkillLevel.INTERMEDIATE),
+  jerseyColor: z.string().trim().min(1).max(40).optional(),
+  costSplitType: z.enum(CostSplitType).default(CostSplitType.SPLIT_50_50),
+  description: z.string().trim().max(1000).optional(),
+  pickup: pickupConfigSchema.optional(),
+});
 
 export const listMatchesQuerySchema = z.object({
   status: z.enum(MatchStatus).optional(),
-  matchType: z.enum(MatchType).optional(),
+  mode: z.enum(MatchMode).optional(),
   skillLevel: z.enum(SkillLevel).optional(),
   district: z.string().trim().min(1).optional(),
   date: z

@@ -112,3 +112,13 @@ export async function createManualBookingController(
   );
   res.status(201).json({ booking });
 }
+
+export async function cancelManualBookingController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { id } = res.locals.validated.params as { id: string };
+  const booking = await ownerService.cancelManualBooking(id, req.user);
+  res.status(200).json({ booking });
+}

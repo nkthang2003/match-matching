@@ -13,6 +13,16 @@ export function formatVnd(amount: number | null | undefined): string {
   return `${formatted}đ`;
 }
 
+export function formatNumberDots(raw: string): string {
+  const digits = raw.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+export function parseDigitsNumber(formatted: string): number {
+  const digits = formatted.replace(/\D/g, "");
+  return digits ? Number(digits) : 0;
+}
+
 function toShiftedVnDate(iso: string): Date | null {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
@@ -73,4 +83,19 @@ export function formatCountdown(remainingMs: number): string {
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return `${pad2(mins)}:${pad2(secs)}`;
+}
+
+export function matchStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    LOOKING_FOR_OPPONENT: "Đang tìm đối thủ",
+    SCHEDULED: "Đã lên lịch",
+    IN_PROGRESS: "Đang diễn ra",
+    COMPLETED: "Đã hoàn thành",
+    CANCELLED: "Đã hủy",
+  };
+  return labels[status] ?? status;
+}
+
+export function matchModeLabel(mode: string): string {
+  return mode === "INTERNAL" ? "NỘI BỘ" : mode === "VERSUS_TEAM" ? "ĐỐI ĐẦU" : mode;
 }

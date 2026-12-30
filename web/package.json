@@ -1,0 +1,9 @@
+{
+  "name": "pitch-match-admin-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Giao diện web quản trị Admin cho MatchMax",
+  "scripts": {
+    "dev": "npx --yes serve -l 3000 ."
+  }
+}

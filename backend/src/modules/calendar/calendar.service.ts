@@ -18,8 +18,8 @@ const activeBookingStatuses: BookingStatus[] = [
   BookingStatus.CHECKED_IN,
 ];
 const activeMatchStatuses: MatchStatus[] = [
-  MatchStatus.OPEN,
-  MatchStatus.MATCHED,
+  MatchStatus.LOOKING_FOR_OPPONENT,
+  MatchStatus.SCHEDULED,
   MatchStatus.IN_PROGRESS,
 ];
 

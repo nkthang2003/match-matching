@@ -46,6 +46,7 @@ export const listPickupPostsQuerySchema = z.object({
 
 export const applyPickupSchema = z.object({
   position: z.enum(PlayerPosition).optional(),
+  positions: z.array(z.enum(PlayerPosition)).optional(),
   note: z.string().trim().max(300).optional(),
 });
 

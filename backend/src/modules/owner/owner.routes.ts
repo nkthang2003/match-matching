@@ -3,6 +3,7 @@ import { Router } from "express";
 import { requireAuth, requireRole } from "../../middlewares/auth.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
+  cancelManualBookingController,
   createManualBookingController,
   createOwnerComplexController,
   createPitchController,
@@ -18,6 +19,7 @@ import {
   createManualBookingSchema,
   createPitchSchema,
   listOwnerBookingsQuerySchema,
+  ownerBookingIdParamsSchema,
   ownerComplexIdParamsSchema,
   ownerPitchIdParamsSchema,
   replacePitchLinksSchema,
@@ -76,4 +78,9 @@ ownerRouter.post(
   "/bookings/manual",
   validate({ body: createManualBookingSchema }),
   createManualBookingController,
+);
+ownerRouter.post(
+  "/bookings/:id/cancel",
+  validate({ params: ownerBookingIdParamsSchema }),
+  cancelManualBookingController,
 );

@@ -28,14 +28,19 @@ export const ownerPitchIdParamsSchema = z.object({
   pitchId: z.uuid("ID sân không hợp lệ"),
 });
 
+export const ownerBookingIdParamsSchema = z.object({
+  id: z.uuid("ID đơn đặt sân không hợp lệ"),
+});
+
 export const createComplexSchema = z.object({
   name: z.string().trim().min(2).max(120),
   description: z.string().trim().max(1000).optional(),
   address: z.string().trim().min(5).max(255),
   district: z.string().trim().min(2).max(100),
   city: z.string().trim().min(2).max(100).default("TP. Hồ Chí Minh"),
-  lat: z.number().min(-90).max(90),
-  lng: z.number().min(-180).max(180),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+  googleMapsUrl: z.string().trim().max(2000).optional(),
   openTime: openTimeSchema.default("06:00"),
   closeTime: closeTimeSchema.default("23:00"),
   amenities: z.array(z.string().trim().min(1).max(60)).default([]),

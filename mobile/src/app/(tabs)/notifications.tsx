@@ -87,6 +87,16 @@ export default function NotificationsTabScreen() {
     const pickupPostId = dataString(item.data, "pickupPostId", "pickupId");
     const bookingId = dataString(item.data, "bookingId");
     const matchId = dataString(item.data, "matchId");
+    const teamId = dataString(item.data, "teamId");
+
+    if (type === "TEAM_INVITATION") {
+      router.navigate("/teams/invitations" as never);
+      return true;
+    }
+    if (type.includes("TEAM") && teamId) {
+      router.navigate({ pathname: "/teams/[id]", params: { id: teamId } });
+      return true;
+    }
 
     if (type.includes("CHAT") && chatRoomId) {
       router.navigate({ pathname: "/chat/[roomId]", params: { roomId: chatRoomId } });

@@ -25,7 +25,8 @@ export default function ProfileTabScreen() {
 
   const initial = user?.fullName?.trim()?.charAt(0)?.toUpperCase() || "U";
   const roleLabel = user?.role ? (ROLE_LABELS[user.role] ?? user.role) : "";
-  const profile = user?.playerProfile;
+  const isOwner = user?.role === "OWNER" || user?.role === "ADMIN";
+  const profile = isOwner ? null : user?.playerProfile;
 
   function confirmLogout() {
     Alert.alert("Đăng xuất", "Bạn có chắc muốn đăng xuất khỏi tài khoản này?", [
@@ -67,8 +68,15 @@ export default function ProfileTabScreen() {
           <Text style={[styles.sectionTitle, styles.sectionHeadingTitle]}>
             Thông tin cá nhân
           </Text>
-          <Pressable onPress={() => router.push("/profile/edit")} hitSlop={8}>
-            <Text style={styles.editLink}>Xem hồ sơ</Text>
+          <Pressable
+            style={({ pressed }) => [
+              styles.editBtn,
+              pressed && styles.editBtnPressed,
+            ]}
+            onPress={() => router.push("/profile/edit")}
+            hitSlop={6}
+          >
+            <Text style={styles.editBtnText}>Xem hồ sơ ›</Text>
           </Pressable>
         </View>
         <View style={styles.row}>
@@ -109,53 +117,79 @@ export default function ProfileTabScreen() {
         ) : null}
       </View>
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Lối tắt</Text>
-        {["Lịch của tôi", "Đơn đặt sân của tôi", "Đội bóng của tôi", "Lịch sử điểm uy tín"].map(
-          (label, idx) => (
-            <View key={label}>
+      {isOwner ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Quản lý chủ sân</Text>
+          {[
+            {
+              title: "Lịch sân hôm nay",
+              hint: "Xem lưới giờ trống, tạo đơn vãng lai và khóa sân",
+              href: "/",
+            },
+            {
+              title: "Danh sách đơn đặt sân",
+              hint: "Lọc theo ngày, trạng thái và cụm sân",
+              href: "/owner-bookings",
+            },
+            {
+              title: "Quản lý cụm sân & giờ mở cửa",
+              hint: "Đổi giờ đóng mở cửa, thêm sân và chỉnh bảng giá",
+              href: "/owner-complexes",
+            },
+            {
+              title: "Check-in đơn đặt sân",
+              hint: "Nhập bookingCode hoặc qrToken của khách",
+              href: "/owner/check-in",
+            },
+          ].map((item, idx) => (
+            <View key={item.href}>
               {idx > 0 ? <View style={styles.divider} /> : null}
               <Pressable
                 style={styles.menuRow}
-                onPress={() => {
-                  if (label === "Lịch của tôi") {
-                    router.push("/calendar/index" as never);
-                    return;
-                  }
-                  if (label === "Đơn đặt sân của tôi") {
-                    router.push("/bookings/index");
-                    return;
-                  }
-                  if (label === "Đội bóng của tôi") {
-                    router.push("/teams/index");
-                    return;
-                  }
-                  router.push("/profile/reliability");
-                }}
+                onPress={() => router.push(item.href as never)}
               >
-                <Text style={styles.menuText}>{label}</Text>
+                <View style={styles.ownerMenuText}>
+                  <Text style={styles.menuText}>{item.title}</Text>
+                  <Text style={styles.ownerHint}>{item.hint}</Text>
+                </View>
                 <Text style={styles.chevron}>›</Text>
               </Pressable>
             </View>
-          ),
-        )}
-      </View>
-
-      {(user?.role === "OWNER" || user?.role === "ADMIN") ? (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Quản lý chủ sân</Text>
-          <Pressable
-            style={styles.menuRow}
-            onPress={() => router.push("/owner/check-in")}
-          >
-            <View style={styles.ownerMenuText}>
-              <Text style={styles.menuText}>Check-in đơn đặt sân</Text>
-              <Text style={styles.ownerHint}>Nhập bookingCode hoặc qrToken của khách</Text>
-            </View>
-            <Text style={styles.chevron}>›</Text>
-          </Pressable>
+          ))}
         </View>
-      ) : null}
+      ) : (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Lối tắt</Text>
+          {["Lịch của tôi", "Đơn đặt sân của tôi", "Đội bóng của tôi", "Lịch sử điểm uy tín"].map(
+            (label, idx) => (
+              <View key={label}>
+                {idx > 0 ? <View style={styles.divider} /> : null}
+                <Pressable
+                  style={styles.menuRow}
+                  onPress={() => {
+                    if (label === "Lịch của tôi") {
+                      router.push("/calendar" as never);
+                      return;
+                    }
+                    if (label === "Đơn đặt sân của tôi") {
+                      router.push("/bookings" as never);
+                      return;
+                    }
+                    if (label === "Đội bóng của tôi") {
+                      router.push("/teams" as never);
+                      return;
+                    }
+                    router.push("/profile/reliability");
+                  }}
+                >
+                  <Text style={styles.menuText}>{label}</Text>
+                  <Text style={styles.chevron}>›</Text>
+                </Pressable>
+              </View>
+            ),
+          )}
+        </View>
+      )}
 
       <Pressable
         style={[styles.logoutBtn, loggingOut && styles.logoutDisabled]}
@@ -228,7 +262,16 @@ const styles = StyleSheet.create({
     color: "#64748B",
     marginBottom: 8,
   },
-  editLink: { fontSize: 13, fontWeight: "700", color: "#0F8A43" },
+  editBtn: {
+    backgroundColor: "#E6F5EC",
+    borderWidth: 1,
+    borderColor: "#86EFAC",
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  editBtnPressed: { opacity: 0.72 },
+  editBtnText: { fontSize: 12, fontWeight: "800", color: "#0A6631" },
   row: {
     flexDirection: "row",
     justifyContent: "space-between",

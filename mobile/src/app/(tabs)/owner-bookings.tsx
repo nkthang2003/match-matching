@@ -1,0 +1,521 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Redirect, useRouter } from "expo-router";
+import { useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { checkInBookingApi } from "@/features/bookings/bookings.api";
+import {
+  cancelOwnerBookingApi,
+  listOwnerBookingsApi,
+  listOwnerComplexesApi,
+} from "@/features/owner/owner.api";
+import { getApiErrorMessage } from "@/services/api";
+import { useAuthStore } from "@/store/auth.store";
+import type { BookingStatus, OwnerBookingItem } from "@/types/api";
+import {
+  addDaysToVnDate,
+  formatVnDate,
+  formatVnTime,
+  formatVnd,
+  getVnDateString,
+} from "@/utils/format";
+
+const STATUS_FILTERS: { label: string; value?: BookingStatus }[] = [
+  { label: "Tất cả" },
+  { label: "Đã xác nhận", value: "CONFIRMED" },
+  { label: "Đã check-in", value: "CHECKED_IN" },
+  { label: "Giữ chỗ", value: "HOLD" },
+  { label: "Hoàn thành", value: "COMPLETED" },
+  { label: "Đã hủy", value: "CANCELLED" },
+  { label: "Hết hạn", value: "EXPIRED" },
+];
+
+const STATUS_META: Record<
+  BookingStatus,
+  { label: string; bg: string; color: string }
+> = {
+  HOLD: { label: "Giữ chỗ", bg: "#FEF3C7", color: "#92400E" },
+  PENDING_CONFIRM: { label: "Chờ xác nhận", bg: "#FEF3C7", color: "#92400E" },
+  CONFIRMED: { label: "Đã xác nhận", bg: "#DCFCE7", color: "#166534" },
+  CHECKED_IN: { label: "Đã check-in", bg: "#DBEAFE", color: "#1E40AF" },
+  COMPLETED: { label: "Hoàn thành", bg: "#E2E8F0", color: "#334155" },
+  CANCELLED: { label: "Đã hủy", bg: "#FEE2E2", color: "#991B1B" },
+  EXPIRED: { label: "Hết hạn", bg: "#F1F5F9", color: "#64748B" },
+};
+
+const SOURCE_META: Record<string, { label: string; bg: string; color: string }> =
+  {
+    ONLINE: { label: "Online", bg: "#E6F5EC", color: "#0A6631" },
+    WALK_IN: { label: "Vãng lai", bg: "#FFEDD5", color: "#9A3412" },
+    OWNER_BLOCK: { label: "Khóa sân", bg: "#E2E8F0", color: "#334155" },
+  };
+
+export default function OwnerBookingsTabScreen() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const role = useAuthStore((s) => s.user?.role);
+
+  const today = useMemo(() => getVnDateString(), []);
+  const dateChips = useMemo(
+    () => [
+      { label: "Tất cả ngày", value: undefined },
+      { label: "Hôm nay", value: today },
+      { label: "Ngày mai", value: addDaysToVnDate(today, 1) },
+      { label: "Hôm qua", value: addDaysToVnDate(today, -1) },
+    ],
+    [today],
+  );
+
+  const [complexId, setComplexId] = useState<string | undefined>(undefined);
+  const [dateFilter, setDateFilter] = useState<string | undefined>(today);
+  const [statusFilter, setStatusFilter] = useState<BookingStatus | undefined>(
+    undefined,
+  );
+
+  const isOwner = role === "OWNER" || role === "ADMIN";
+
+  const complexesQuery = useQuery({
+    queryKey: ["owner", "complexes"],
+    queryFn: listOwnerComplexesApi,
+    enabled: isOwner,
+  });
+
+  const bookingsQuery = useQuery({
+    queryKey: [
+      "owner",
+      "bookings",
+      "list",
+      { complexId: complexId ?? "ALL", date: dateFilter ?? "ALL", status: statusFilter ?? "ALL" },
+    ],
+    queryFn: () =>
+      listOwnerBookingsApi({
+        complexId,
+        date: dateFilter,
+        status: statusFilter,
+        limit: 80,
+      }),
+    enabled: isOwner,
+  });
+
+  function invalidateAll() {
+    void queryClient.invalidateQueries({ queryKey: ["owner", "bookings"] });
+    void queryClient.invalidateQueries({ queryKey: ["bookings"] });
+    void queryClient.invalidateQueries({ queryKey: ["complexes"] });
+  }
+
+  const checkInMutation = useMutation({
+    mutationFn: (bookingCode: string) => checkInBookingApi({ bookingCode }),
+    onSuccess: (b) => {
+      invalidateAll();
+      Alert.alert(
+        "Check-in thành công",
+        `Đã check-in đơn ${b.bookingCode} (${b.user.fullName}).`,
+      );
+    },
+    onError: (err) => {
+      Alert.alert(
+        "Không thể check-in",
+        getApiErrorMessage(err, "Vui lòng thử lại."),
+      );
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (id: string) => cancelOwnerBookingApi(id),
+    onSuccess: () => {
+      invalidateAll();
+      Alert.alert("Đã cập nhật", "Khung giờ đã được nhả lại.");
+    },
+    onError: (err) => {
+      Alert.alert(
+        "Không thể hủy",
+        getApiErrorMessage(err, "Vui lòng thử lại."),
+      );
+    },
+  });
+
+  if (role && !isOwner) {
+    return <Redirect href="/" />;
+  }
+
+  const complexes = complexesQuery.data ?? [];
+  const items = bookingsQuery.data?.items ?? [];
+
+  function confirmCancel(item: OwnerBookingItem) {
+    const isBlock = item.source === "OWNER_BLOCK";
+    Alert.alert(
+      isBlock ? "Mở khóa khung giờ" : "Hủy đơn khách vãng lai",
+      isBlock
+        ? `Mở lại ${formatVnTime(item.startAt)}–${formatVnTime(item.endAt)} trên ${item.pitch.name}?`
+        : `Hủy đơn ${item.bookingCode} và mở trống lại sân?`,
+      [
+        { text: "Không", style: "cancel" },
+        {
+          text: isBlock ? "Mở khóa" : "Hủy đơn",
+          style: "destructive",
+          onPress: () => cancelMutation.mutate(item.id),
+        },
+      ],
+    );
+  }
+
+  function renderItem({ item }: { item: OwnerBookingItem }) {
+    const st = STATUS_META[item.status];
+    const src = SOURCE_META[item.source] ?? {
+      label: item.source,
+      bg: "#F1F5F9",
+      color: "#475569",
+    };
+    const isBlock = item.source === "OWNER_BLOCK";
+    const customerName = isBlock
+      ? "Khóa sân thủ công"
+      : item.guestName || item.user.fullName;
+    const customerPhone = isBlock ? null : item.guestPhone || item.user.phone;
+    const canCheckIn = item.status === "CONFIRMED" && !isBlock;
+    const canCancelManual =
+      (item.source === "OWNER_BLOCK" || item.source === "WALK_IN") &&
+      (item.status === "CONFIRMED" || item.status === "HOLD");
+
+    return (
+      <Pressable
+        style={styles.card}
+        onPress={() =>
+          router.push({ pathname: "/booking/[id]", params: { id: item.id } })
+        }
+      >
+        <View style={styles.cardTop}>
+          <View style={styles.codeRow}>
+            <Text style={styles.code}>{item.bookingCode}</Text>
+            <View style={[styles.badge, { backgroundColor: src.bg }]}>
+              <Text style={[styles.badgeText, { color: src.color }]}>
+                {src.label}
+              </Text>
+            </View>
+          </View>
+          <View style={[styles.badge, { backgroundColor: st.bg }]}>
+            <Text style={[styles.badgeText, { color: st.color }]}>
+              {st.label}
+            </Text>
+          </View>
+        </View>
+
+        <Text style={styles.title} numberOfLines={1}>
+          {customerName}
+          {customerPhone ? ` · ${customerPhone}` : ""}
+        </Text>
+        <Text style={styles.meta} numberOfLines={1}>
+          {item.pitch.complex.name} · {item.pitch.name} (Sân{" "}
+          {item.pitch.pitchType})
+        </Text>
+        <Text style={styles.meta}>
+          {formatVnDate(item.startAt)} · {formatVnTime(item.startAt)} –{" "}
+          {formatVnTime(item.endAt)}
+        </Text>
+        {item.note ? (
+          <Text style={styles.note} numberOfLines={2}>
+            Ghi chú: {item.note}
+          </Text>
+        ) : null}
+
+        <View style={styles.cardFooter}>
+          <Text style={styles.price}>
+            {isBlock ? "Không tính phí" : formatVnd(item.totalAmount)}
+          </Text>
+          <View style={styles.inlineActions}>
+            {canCheckIn ? (
+              <Pressable
+                style={styles.checkInBtn}
+                disabled={checkInMutation.isPending}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  checkInMutation.mutate(item.bookingCode);
+                }}
+              >
+                <Text style={styles.checkInBtnText}>Check-in</Text>
+              </Pressable>
+            ) : null}
+            {canCancelManual ? (
+              <Pressable
+                style={styles.cancelBtn}
+                disabled={cancelMutation.isPending}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  confirmCancel(item);
+                }}
+              >
+                <Text style={styles.cancelBtnText}>
+                  {isBlock ? "Mở khóa" : "Hủy"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.topBar}>
+        <Text style={styles.countText}>
+          {items.length} đơn{dateFilter ? ` ngày ${dateFilter}` : ""}
+        </Text>
+        <Pressable
+          style={styles.qrShortcut}
+          onPress={() => router.push("/owner/check-in")}
+        >
+          <Text style={styles.qrShortcutText}>Check-in mã / QR</Text>
+        </Pressable>
+      </View>
+
+      {complexes.length > 1 ? (
+        <View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+          >
+            <Pressable
+              style={[
+                styles.chip,
+                complexId === undefined && styles.chipDarkActive,
+              ]}
+              onPress={() => setComplexId(undefined)}
+            >
+              <Text
+                style={[
+                  styles.chipText,
+                  complexId === undefined && styles.chipTextActive,
+                ]}
+              >
+                Tất cả cụm sân
+              </Text>
+            </Pressable>
+            {complexes.map((c) => {
+              const active = c.id === complexId;
+              return (
+                <Pressable
+                  key={c.id}
+                  style={[styles.chip, active && styles.chipDarkActive]}
+                  onPress={() => setComplexId(c.id)}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      active && styles.chipTextActive,
+                    ]}
+                  >
+                    {c.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
+
+      <View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          {dateChips.map((d) => {
+            const active = d.value === dateFilter;
+            return (
+              <Pressable
+                key={d.label}
+                style={[styles.chip, active && styles.chipActive]}
+                onPress={() => setDateFilter(d.value)}
+              >
+                <Text
+                  style={[styles.chipText, active && styles.chipTextActive]}
+                >
+                  {d.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      <View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          {STATUS_FILTERS.map((s) => {
+            const active = s.value === statusFilter;
+            return (
+              <Pressable
+                key={s.label}
+                style={[styles.chip, active && styles.chipDarkActive]}
+                onPress={() => setStatusFilter(s.value)}
+              >
+                <Text
+                  style={[styles.chipText, active && styles.chipTextActive]}
+                >
+                  {s.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      {bookingsQuery.isLoading ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color="#0F8A43" />
+        </View>
+      ) : bookingsQuery.error ? (
+        <View style={styles.center}>
+          <Text style={styles.errorText}>
+            {getApiErrorMessage(
+              bookingsQuery.error,
+              "Không tải được danh sách đơn đặt sân.",
+            )}
+          </Text>
+          <Pressable
+            style={styles.retryBtn}
+            onPress={() => void bookingsQuery.refetch()}
+          >
+            <Text style={styles.retryText}>Thử lại</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <FlatList
+          data={items}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          contentContainerStyle={[
+            styles.listContent,
+            items.length === 0 && styles.emptyContainer,
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={bookingsQuery.isRefetching}
+              onRefresh={() => void bookingsQuery.refetch()}
+              tintColor="#0F8A43"
+            />
+          }
+          ListEmptyComponent={
+            <Text style={styles.emptyText}>
+              Chưa có đơn đặt sân phù hợp bộ lọc hiện tại.
+            </Text>
+          }
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#F5F7F6" },
+  topBar: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 6,
+  },
+  countText: { fontSize: 13, fontWeight: "700", color: "#475569" },
+  qrShortcut: {
+    backgroundColor: "#14201A",
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  qrShortcutText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  filterRow: { paddingHorizontal: 16, paddingVertical: 5, gap: 8 },
+  chip: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#DCE5DF",
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  chipActive: { backgroundColor: "#0F8A43", borderColor: "#0F8A43" },
+  chipDarkActive: { backgroundColor: "#14201A", borderColor: "#14201A" },
+  chipText: { fontSize: 12, fontWeight: "600", color: "#475569" },
+  chipTextActive: { color: "#FFFFFF" },
+  listContent: { padding: 16, gap: 10 },
+  emptyContainer: {
+    flexGrow: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  card: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#DCE5DF",
+    padding: 14,
+    gap: 5,
+  },
+  cardTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+  },
+  codeRow: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
+  code: { fontSize: 12, fontWeight: "800", color: "#64748B" },
+  badge: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  badgeText: { fontSize: 10, fontWeight: "800" },
+  title: { fontSize: 15, fontWeight: "800", color: "#14201A" },
+  meta: { fontSize: 13, color: "#475569" },
+  note: { fontSize: 12, color: "#64748B", fontStyle: "italic" },
+  cardFooter: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 4,
+    gap: 8,
+  },
+  price: { fontSize: 14, fontWeight: "800", color: "#0F8A43" },
+  inlineActions: { flexDirection: "row", gap: 8 },
+  checkInBtn: {
+    backgroundColor: "#0F8A43",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  checkInBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
+  cancelBtn: {
+    backgroundColor: "#FEF2F2",
+    borderWidth: 1,
+    borderColor: "#FCA5A5",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  cancelBtnText: { color: "#B91C1C", fontSize: 12, fontWeight: "700" },
+  center: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
+    gap: 12,
+  },
+  errorText: { fontSize: 14, color: "#DC2626", textAlign: "center" },
+  retryBtn: {
+    backgroundColor: "#0F8A43",
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  retryText: { color: "#FFFFFF", fontWeight: "700" },
+  emptyText: { fontSize: 14, color: "#64748B", textAlign: "center" },
+});

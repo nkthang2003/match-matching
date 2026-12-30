@@ -259,3 +259,18 @@ src/components/app-tabs.tsx, app-tabs.web.tsx (nếu không dùng template gốc
 Ghi chú giới hạn thông báo:
 - `app.json` chưa có EAS `projectId`, vì vậy đăng ký Expo push token được bỏ qua an toàn cho đến khi dự án được liên kết EAS. Local reminder không phụ thuộc `projectId`.
 - `expo-notifications` là native module và vừa được thêm config plugin; cần tạo lại development build (`npx expo run:android|ios` hoặc EAS development build). Không dùng Expo Go để xác nhận luồng này.
+
+11. Redesign hình thức trận đấu & phòng chat thống nhất
+[x] Đồng bộ contract mobile sang `MatchMode` (`VERSUS_TEAM` / `INTERNAL`), trường `mode` và trạng thái `LOOKING_FOR_OPPONENT` / `SCHEDULED`.
+[x] Bắt buộc chọn đơn sân `CONFIRMED` hoặc `CHECKED_IN` và đội chủ nhà do người tạo làm đội trưởng.
+[x] Tách “Tuyển thêm cầu thủ vãng lai” thành tùy chọn độc lập cho cả hai hình thức; gửi cấu hình qua object `pickup` tùy chọn.
+[x] Cập nhật bộ lọc, thẻ kèo, chi tiết và nhãn trạng thái tiếng Việt; trận nội bộ không hiển thị luồng yêu cầu đối thủ hay giao diện chia đội.
+[x] Đồng bộ một `chatRoom` cho mỗi trận; danh sách chat dùng nhãn ĐỐI ĐẦU/NỘI BỘ, tiêu đề theo hình thức và chỉ báo tuyển vãng lai.
+[x] Cập nhật chi tiết tuyển vãng lai mở đúng phòng chat chung và lịch hiển thị nhãn trạng thái trận mới.
+[x] Rà soát runtime không còn contract cũ `MatchType`, `matchType`, `chatRooms`, `ChatRoomType`, `FRIENDLY`, `BOTH`, `MATCHED`.
+[ ] Test tạo kèo ĐỐI ĐẦU từ booking CONFIRMED và CHECKED_IN trên thiết bị thật, sau đó gửi/chấp nhận/từ chối/rút lời mời bằng hai tài khoản đội trưởng.
+[ ] Test tạo kèo NỘI BỘ trên thiết bị thật, xác nhận không có lời mời đối thủ và không xuất hiện nội dung “tìm đối thủ”.
+[ ] Test bật/tắt tuyển vãng lai ở cả hai hình thức; kiểm tra số lượng, phí, vị trí, tự duyệt, ghi chú và quyền vào phòng chat chung sau khi được duyệt.
+[ ] Test danh sách chat trên nhiều tài khoản: mỗi trận chỉ có một phòng, tiêu đề/nhãn đúng hình thức và chỉ báo “Có tuyển vãng lai” đúng dữ liệu.
+[ ] Test notification deep-link, lịch cá nhân, nhắc lịch và mở chi tiết cho cả trận đối đầu lẫn nội bộ trên thiết bị vật lý.
+[ ] Test Android/iOS với bàn phím, cuộn, vùng an toàn và các trạng thái tải/lỗi/trống sau redesign.
