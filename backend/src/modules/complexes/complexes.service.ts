@@ -362,3 +362,19 @@ export async function getComplexAvailability(
     }),
   };
 }
+export async function updateComplexApproval(
+  complexId: string,
+  approvalStatus: ApprovalStatus,
+) {
+  const existing = await prisma.pitchComplex.findUnique({
+    where: { id: complexId },
+    select: { id: true },
+  });
+  if (!existing) {
+    throw new AppError(404, "Không tìm thấy cụm sân", "NOT_FOUND");
+  }
+  return prisma.pitchComplex.update({
+    where: { id: complexId },
+    data: { approvalStatus },
+  });
+}

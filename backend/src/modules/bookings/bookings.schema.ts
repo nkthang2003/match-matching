@@ -1,8 +1,12 @@
-import { BookingStatus } from "@prisma/client";
+import { BookingStatus, PaymentProvider } from "@prisma/client";
 import { z } from "zod";
 
 export const bookingIdParamsSchema = z.object({
   id: z.uuid("ID đơn đặt sân không hợp lệ"),
+});
+
+export const paymentIdParamsSchema = z.object({
+  paymentId: z.uuid("ID giao dịch thanh toán không hợp lệ"),
 });
 
 export const holdBookingSchema = z.object({
@@ -18,5 +22,26 @@ export const listMyBookingsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
+export const payBookingSchema = z.object({
+  provider: z.enum(PaymentProvider).default(PaymentProvider.MOCK),
+});
+
+export const mockConfirmPaymentSchema = z.object({
+  outcome: z.enum(["SUCCEEDED", "FAILED"]).default("SUCCEEDED"),
+  note: z.string().trim().max(255).optional(),
+});
+
+export const checkInBookingSchema = z
+  .object({
+    qrToken: z.string().trim().min(1).optional(),
+    bookingCode: z.string().trim().min(1).optional(),
+  })
+  .refine((val) => Boolean(val.qrToken || val.bookingCode), {
+    error: "Cần truyền qrToken hoặc bookingCode để check-in",
+  });
+
 export type HoldBookingInput = z.infer<typeof holdBookingSchema>;
 export type ListMyBookingsQuery = z.infer<typeof listMyBookingsQuerySchema>;
+export type PayBookingInput = z.infer<typeof payBookingSchema>;
+export type MockConfirmPaymentInput = z.infer<typeof mockConfirmPaymentSchema>;
+export type CheckInBookingInput = z.infer<typeof checkInBookingSchema>;

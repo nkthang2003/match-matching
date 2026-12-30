@@ -1,3 +1,4 @@
+import { ApprovalStatus } from "@prisma/client";
 import { z } from "zod";
 import { isValidCalendarDate } from "../../utils/vn-time";
 
@@ -29,5 +30,12 @@ export const availabilityQuerySchema = z.object({
   pitchType: pitchTypeSchema.optional(),
 });
 
+export const updateComplexApprovalSchema = z.object({
+  approvalStatus: z.enum([ApprovalStatus.APPROVED, ApprovalStatus.REJECTED]),
+});
+
 export type ListComplexesQuery = z.infer<typeof listComplexesQuerySchema>;
 export type AvailabilityQuery = z.infer<typeof availabilityQuerySchema>;
+export type UpdateComplexApprovalInput = z.infer<
+  typeof updateComplexApprovalSchema
+>;

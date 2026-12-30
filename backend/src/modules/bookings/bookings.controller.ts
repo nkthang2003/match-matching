@@ -1,6 +1,12 @@
 import type { Request, Response } from "express";
 import { AppError } from "../../utils/app-error";
-import type { HoldBookingInput, ListMyBookingsQuery } from "./bookings.schema";
+import type {
+  CheckInBookingInput,
+  HoldBookingInput,
+  ListMyBookingsQuery,
+  MockConfirmPaymentInput,
+  PayBookingInput,
+} from "./bookings.schema";
 import * as bookingsService from "./bookings.service";
 
 export async function createHoldBookingController(req: Request, res: Response) {
@@ -38,5 +44,45 @@ export async function cancelHoldBookingController(req: Request, res: Response) {
   }
   const { id } = res.locals.validated.params as { id: string };
   const booking = await bookingsService.cancelHoldBooking(id, req.user.id);
+  res.status(200).json({ booking });
+}
+
+export async function payBookingController(req: Request, res: Response) {
+  if (!req.user) {
+    throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  }
+  const { id } = res.locals.validated.params as { id: string };
+  const result = await bookingsService.initiateBookingPayment(
+    id,
+    req.user.id,
+    req.body as PayBookingInput,
+  );
+  res.status(result.reused ? 200 : 201).json(result);
+}
+
+export async function mockConfirmPaymentController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) {
+    throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  }
+  const { paymentId } = res.locals.validated.params as { paymentId: string };
+  const result = await bookingsService.confirmMockPayment(
+    paymentId,
+    req.user,
+    req.body as MockConfirmPaymentInput,
+  );
+  res.status(200).json(result);
+}
+
+export async function checkInBookingController(req: Request, res: Response) {
+  if (!req.user) {
+    throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  }
+  const booking = await bookingsService.checkInBooking(
+    req.user,
+    req.body as CheckInBookingInput,
+  );
   res.status(200).json({ booking });
 }

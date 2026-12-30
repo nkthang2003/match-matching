@@ -7,6 +7,7 @@ import { errorHandler, notFoundHandler } from "./middlewares/error.middleware";
 import { authRouter } from "./modules/auth/auth.routes";
 import { bookingsRouter } from "./modules/bookings/bookings.routes";
 import { complexesRouter } from "./modules/complexes/complexes.routes";
+import { ownerRouter } from "./modules/owner/owner.routes";
 
 const app = express();
 
@@ -31,6 +32,7 @@ app.get("/api/v1/health", (_req: Request, res: Response) => {
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/complexes", complexesRouter);
 app.use("/api/v1/bookings", bookingsRouter);
+app.use("/api/v1/owner", ownerRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

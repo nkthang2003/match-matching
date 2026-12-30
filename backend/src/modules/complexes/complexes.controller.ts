@@ -23,3 +23,17 @@ export async function getComplexAvailabilityController(
   const result = await complexesService.getComplexAvailability(id, query);
   res.status(200).json(result);
 }
+import type { UpdateComplexApprovalInput } from "./complexes.schema";
+
+export async function updateComplexApprovalController(
+  req: Request,
+  res: Response,
+) {
+  const { id } = res.locals.validated.params as { id: string };
+  const { approvalStatus } = req.body as UpdateComplexApprovalInput;
+  const complex = await complexesService.updateComplexApproval(
+    id,
+    approvalStatus,
+  );
+  res.status(200).json({ complex });
+}

@@ -4,6 +4,8 @@ import {
   BookingSlotStatus,
   BookingSource,
   BookingStatus,
+  PaymentProvider,
+  PaymentStatus,
   Prisma,
   UserRole,
 } from "@prisma/client";
@@ -15,11 +17,18 @@ import {
   parseTimeToMinutes,
   toVnDateString,
 } from "../../utils/vn-time";
-import type { HoldBookingInput, ListMyBookingsQuery } from "./bookings.schema";
+import type {
+  CheckInBookingInput,
+  HoldBookingInput,
+  ListMyBookingsQuery,
+  MockConfirmPaymentInput,
+  PayBookingInput,
+} from "./bookings.schema";
 
 const HOLD_MINUTES = 10;
 const DEPOSIT_RATE = 0.3;
-const ACTIVE_SLOT_STATUSES: BookingSlotStatus[] = [
+
+export const ACTIVE_SLOT_STATUSES: BookingSlotStatus[] = [
   BookingSlotStatus.HOLD,
   BookingSlotStatus.PENDING_CONFIRM,
   BookingSlotStatus.CONFIRMED,
@@ -27,13 +36,13 @@ const ACTIVE_SLOT_STATUSES: BookingSlotStatus[] = [
   BookingSlotStatus.BLOCKED,
 ];
 
-function generateBookingCode(startAt: Date): string {
+export function generateBookingCode(startAt: Date): string {
   const datePart = toVnDateString(startAt).replaceAll("-", "");
   const suffix = crypto.randomBytes(3).toString("hex").toUpperCase();
   return `PM-${datePart}-${suffix}`;
 }
 
-function isSlotConflictError(err: unknown): boolean {
+export function isSlotConflictError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : "";
   if (
     message.includes("23P01") ||
@@ -55,18 +64,14 @@ function isSlotConflictError(err: unknown): boolean {
 }
 
 /**
- * Tìm toàn bộ sân liên đới theo hướng dọc:
- * - Đi lên lấy các sân cha (vd 5A -> 7A)
- * - Đi xuống lấy các sân con (vd 7A -> 5A, 5B)
- * Không lan ngang sang sân anh em (đặt 5A không khóa 5B).
+ * Tìm toàn bộ sân liên đới theo hướng dọc (cha & con), không lan ngang sang anh em.
  */
-async function getRelatedPitchIds(
+export async function getRelatedPitchIds(
   tx: Prisma.TransactionClient,
   targetPitchId: string,
 ): Promise<string[]> {
   const related = new Set<string>();
 
-  // Walk UP (ancestors)
   let upQueue = [targetPitchId];
   while (upQueue.length > 0) {
     const links = await tx.pitchLink.findMany({
@@ -86,7 +91,6 @@ async function getRelatedPitchIds(
     upQueue = next;
   }
 
-  // Walk DOWN (descendants)
   let downQueue = [targetPitchId];
   while (downQueue.length > 0) {
     const links = await tx.pitchLink.findMany({
@@ -110,7 +114,8 @@ async function getRelatedPitchIds(
 }
 
 /**
- * Giải phóng các đơn HOLD đã quá hạn để bảng bookings và booking_slots luôn đồng bộ.
+ * Giải phóng các đơn HOLD quá hạn, đồng bộ Booking -> EXPIRED,
+ * BookingSlot -> RELEASED và Payment PENDING -> FAILED.
  */
 export async function releaseExpiredHolds(
   db: Prisma.TransactionClient | typeof prisma = prisma,
@@ -138,24 +143,46 @@ export async function releaseExpiredHolds(
     };
   }
 
-  const expired = await db.booking.findMany({
+  const candidates = await db.booking.findMany({
     where,
     select: { id: true },
   });
+  if (candidates.length === 0) return 0;
 
+  const candidateIds = candidates.map((b) => b.id);
+  await db.booking.updateMany({
+    where: {
+      id: { in: candidateIds },
+      status: BookingStatus.HOLD,
+      holdExpiresAt: { not: null, lte: now },
+    },
+    data: {
+      status: BookingStatus.EXPIRED,
+      holdExpiresAt: null,
+    },
+  });
+
+  // Chỉ giải phóng slot của những đơn thực sự đã chuyển sang EXPIRED (tránh đụng đơn vừa confirm)
+  const expired = await db.booking.findMany({
+    where: { id: { in: candidateIds }, status: BookingStatus.EXPIRED },
+    select: { id: true },
+  });
   if (expired.length === 0) return 0;
 
   const expiredIds = expired.map((b) => b.id);
-  await db.booking.updateMany({
-    where: { id: { in: expiredIds }, status: BookingStatus.HOLD },
-    data: { status: BookingStatus.EXPIRED },
-  });
   await db.bookingSlot.updateMany({
     where: {
       bookingId: { in: expiredIds },
       status: { in: ACTIVE_SLOT_STATUSES },
     },
     data: { status: BookingSlotStatus.RELEASED },
+  });
+  await db.payment.updateMany({
+    where: { bookingId: { in: expiredIds }, status: PaymentStatus.PENDING },
+    data: {
+      status: PaymentStatus.FAILED,
+      rawPayload: { reason: "HOLD_EXPIRED" },
+    },
   });
 
   return expiredIds.length;
@@ -294,12 +321,10 @@ export async function createHoldBooking(
       const linkedPitchIds = await getRelatedPitchIds(tx, pitch.id);
       const affectedPitchIds = [pitch.id, ...linkedPitchIds].sort();
 
-      // Khóa advisory theo thứ tự pitchId tăng dần để tránh deadlock khi 2 request cùng lúc
       for (const pid of affectedPitchIds) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${pid}::text, 0))`;
       }
 
-      // Tự giải phóng hold quá hạn đang cản khe giờ này trước khi chèn slot mới
       await releaseExpiredHolds(tx, {
         pitchIds: affectedPitchIds,
         startAt,
@@ -498,6 +523,8 @@ export async function getBookingById(
 
 export async function cancelHoldBooking(bookingId: string, userId: string) {
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE`;
+
     const booking = await tx.booking.findUnique({
       where: { id: bookingId },
       select: { id: true, userId: true, status: true },
@@ -537,6 +564,505 @@ export async function cancelHoldBooking(bookingId: string, userId: string) {
       data: { status: BookingSlotStatus.RELEASED },
     });
 
+    await tx.payment.updateMany({
+      where: { bookingId: booking.id, status: PaymentStatus.PENDING },
+      data: {
+        status: PaymentStatus.FAILED,
+        rawPayload: { reason: "BOOKING_CANCELLED" },
+      },
+    });
+
     return updated;
+  });
+}
+
+export async function initiateBookingPayment(
+  bookingId: string,
+  userId: string,
+  input: PayBookingInput,
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE
+    `;
+    if (locked.length === 0) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+
+    const booking = await tx.booking.findUnique({
+      where: { id: bookingId },
+      select: {
+        id: true,
+        bookingCode: true,
+        userId: true,
+        status: true,
+        depositAmount: true,
+        holdExpiresAt: true,
+      },
+    });
+
+    if (!booking) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+    if (booking.userId !== userId) {
+      throw new AppError(
+        403,
+        "Bạn không có quyền thanh toán đơn này",
+        "FORBIDDEN",
+      );
+    }
+
+    if (
+      booking.status === BookingStatus.HOLD &&
+      booking.holdExpiresAt &&
+      booking.holdExpiresAt.getTime() <= Date.now()
+    ) {
+      await tx.booking.update({
+        where: { id: booking.id },
+        data: { status: BookingStatus.EXPIRED, holdExpiresAt: null },
+      });
+      await tx.bookingSlot.updateMany({
+        where: { bookingId: booking.id, status: { in: ACTIVE_SLOT_STATUSES } },
+        data: { status: BookingSlotStatus.RELEASED },
+      });
+      await tx.payment.updateMany({
+        where: { bookingId: booking.id, status: PaymentStatus.PENDING },
+        data: {
+          status: PaymentStatus.FAILED,
+          rawPayload: { reason: "HOLD_EXPIRED" },
+        },
+      });
+      return { expired: true as const };
+    }
+
+    if (booking.status !== BookingStatus.HOLD) {
+      throw new AppError(
+        400,
+        "Đơn đặt sân không ở trạng thái chờ thanh toán (HOLD)",
+        "INVALID_BOOKING_STATUS",
+      );
+    }
+
+    if (booking.depositAmount <= 0) {
+      throw new AppError(
+        400,
+        "Đơn đặt sân không có khoản tiền cọc cần thanh toán",
+        "INVALID_PAYMENT_AMOUNT",
+      );
+    }
+
+    const existingPending = await tx.payment.findFirst({
+      where: {
+        bookingId: booking.id,
+        provider: input.provider,
+        status: PaymentStatus.PENDING,
+        amount: booking.depositAmount,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const payment =
+      existingPending ??
+      (await tx.payment.create({
+        data: {
+          bookingId: booking.id,
+          amount: booking.depositAmount,
+          provider: input.provider,
+          providerTxnId: `PMTXN-${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
+          status: PaymentStatus.PENDING,
+        },
+      }));
+
+    return {
+      expired: false as const,
+      reused: Boolean(existingPending),
+      payment,
+      booking,
+    };
+  });
+
+  if (result.expired) {
+    throw new AppError(
+      409,
+      "Thời gian giữ chỗ đã hết hạn, vui lòng chọn lại khung giờ",
+      "HOLD_EXPIRED",
+    );
+  }
+
+  return {
+    payment: result.payment,
+    booking: result.booking,
+    reused: result.reused,
+    paymentInstructions: {
+      provider: result.payment.provider,
+      amount: result.payment.amount,
+      transferContent: result.booking.bookingCode,
+      ...(result.payment.provider === PaymentProvider.VIETQR
+        ? {
+            qrPayload: `VIETQR|PITCHMATCH|${result.booking.bookingCode}|${result.payment.amount}`,
+          }
+        : {}),
+      mockConfirmEndpoint: `/api/v1/bookings/payments/${result.payment.id}/mock-confirm`,
+    },
+  };
+}
+
+export async function confirmMockPayment(
+  paymentId: string,
+  requester: { id: string; role: UserRole },
+  input: MockConfirmPaymentInput,
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    const initial = await tx.payment.findUnique({
+      where: { id: paymentId },
+      select: { id: true, bookingId: true },
+    });
+    if (!initial) {
+      throw new AppError(
+        404,
+        "Không tìm thấy giao dịch thanh toán",
+        "NOT_FOUND",
+      );
+    }
+
+    // Khóa dòng booking trước khi kiểm tra trạng thái để không đua với cron nhả chỗ
+    await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${initial.bookingId}::uuid FOR UPDATE`;
+
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const booking = await tx.booking.findUnique({
+      where: { id: initial.bookingId },
+      include: {
+        pitch: {
+          include: {
+            complex: { select: { id: true, name: true, ownerId: true } },
+          },
+        },
+        slots: {
+          include: {
+            pitch: { select: { id: true, name: true, pitchType: true } },
+          },
+          orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
+        },
+      },
+    });
+
+    if (!payment || !booking) {
+      throw new AppError(
+        404,
+        "Không tìm thấy giao dịch hoặc đơn đặt sân",
+        "NOT_FOUND",
+      );
+    }
+
+    if (booking.userId !== requester.id && requester.role !== UserRole.ADMIN) {
+      throw new AppError(
+        403,
+        "Bạn không có quyền xác nhận giao dịch này",
+        "FORBIDDEN",
+      );
+    }
+
+    if (payment.status === PaymentStatus.SUCCEEDED) {
+      return {
+        kind: "ALREADY_PROCESSED" as const,
+        payment,
+        booking,
+      };
+    }
+
+    if (payment.status !== PaymentStatus.PENDING) {
+      throw new AppError(
+        400,
+        "Giao dịch không còn ở trạng thái chờ xử lý (PENDING)",
+        "PAYMENT_NOT_PENDING",
+      );
+    }
+
+    const now = new Date();
+
+    if (input.outcome === "FAILED") {
+      const failedPayment = await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: PaymentStatus.FAILED,
+          rawPayload: {
+            mock: true,
+            outcome: "FAILED",
+            note: input.note ?? null,
+          },
+        },
+      });
+      return {
+        kind: "FAILED" as const,
+        payment: failedPayment,
+        booking,
+      };
+    }
+
+    const isHoldExpired =
+      booking.status === BookingStatus.HOLD &&
+      booking.holdExpiresAt !== null &&
+      booking.holdExpiresAt.getTime() <= now.getTime();
+
+    if (booking.status !== BookingStatus.HOLD || isHoldExpired) {
+      if (isHoldExpired) {
+        await tx.booking.update({
+          where: { id: booking.id },
+          data: { status: BookingStatus.EXPIRED, holdExpiresAt: null },
+        });
+        await tx.bookingSlot.updateMany({
+          where: {
+            bookingId: booking.id,
+            status: { in: ACTIVE_SLOT_STATUSES },
+          },
+          data: { status: BookingSlotStatus.RELEASED },
+        });
+        await tx.payment.updateMany({
+          where: {
+            bookingId: booking.id,
+            id: { not: payment.id },
+            status: PaymentStatus.PENDING,
+          },
+          data: {
+            status: PaymentStatus.FAILED,
+            rawPayload: { reason: "HOLD_EXPIRED" },
+          },
+        });
+      }
+
+      await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: PaymentStatus.REFUNDED,
+          paidAt: now,
+          rawPayload: {
+            mock: true,
+            outcome: "SUCCEEDED",
+            refundReason: isHoldExpired ? "HOLD_EXPIRED" : "BOOKING_NOT_HOLD",
+            previousBookingStatus: booking.status,
+          },
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: booking.userId,
+          type: "PAYMENT_REFUNDED",
+          title: "Giao dịch đã được đánh dấu hoàn tiền",
+          body: `Đơn ${booking.bookingCode} đã hết hạn hoặc bị hủy trước khi thanh toán hoàn tất.`,
+          data: { bookingId: booking.id, paymentId: payment.id },
+        },
+      });
+
+      return { kind: "AUTO_REFUNDED" as const };
+    }
+
+    const confirmedPayment = await tx.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: PaymentStatus.SUCCEEDED,
+        paidAt: now,
+        rawPayload: {
+          mock: true,
+          outcome: "SUCCEEDED",
+          note: input.note ?? null,
+        },
+      },
+    });
+
+    await tx.payment.updateMany({
+      where: {
+        bookingId: booking.id,
+        id: { not: payment.id },
+        status: PaymentStatus.PENDING,
+      },
+      data: {
+        status: PaymentStatus.FAILED,
+        rawPayload: { reason: "REPLACED_BY_SUCCEEDED_PAYMENT" },
+      },
+    });
+
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        status: BookingStatus.CONFIRMED,
+        holdExpiresAt: null,
+      },
+    });
+
+    // Chuyển slot chính sang CONFIRMED; giữ nguyên slot khóa chéo là BLOCKED
+    await tx.bookingSlot.updateMany({
+      where: {
+        bookingId: booking.id,
+        isLinkedBlock: false,
+        status: BookingSlotStatus.HOLD,
+      },
+      data: { status: BookingSlotStatus.CONFIRMED },
+    });
+
+    await tx.notification.createMany({
+      data: [
+        {
+          userId: booking.userId,
+          type: "BOOKING_CONFIRMED",
+          title: "Đặt sân thành công",
+          body: `Đơn ${booking.bookingCode} tại ${booking.pitch.name} - ${booking.pitch.complex.name} đã được xác nhận.`,
+          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+        },
+        {
+          userId: booking.pitch.complex.ownerId,
+          type: "NEW_BOOKING",
+          title: "Có đơn đặt sân mới",
+          body: `Đơn ${booking.bookingCode} (${booking.pitch.name}) vừa thanh toán cọc ${confirmedPayment.amount.toLocaleString("vi-VN")}đ.`,
+          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+        },
+      ],
+    });
+
+    const refreshedBooking = await tx.booking.findUniqueOrThrow({
+      where: { id: booking.id },
+      include: {
+        pitch: {
+          include: {
+            complex: {
+              select: { id: true, name: true, address: true, district: true },
+            },
+          },
+        },
+        slots: {
+          include: {
+            pitch: { select: { id: true, name: true, pitchType: true } },
+          },
+          orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
+        },
+      },
+    });
+
+    return {
+      kind: "SUCCEEDED" as const,
+      payment: confirmedPayment,
+      booking: refreshedBooking,
+    };
+  });
+
+  if (result.kind === "AUTO_REFUNDED") {
+    throw new AppError(
+      409,
+      "Đơn giữ chỗ đã hết hạn hoặc bị hủy trước khi thanh toán xong. Giao dịch đã được tự động đánh dấu hoàn tiền.",
+      "HOLD_EXPIRED_REFUNDED",
+    );
+  }
+
+  return {
+    payment: result.payment,
+    booking: result.booking,
+    alreadyProcessed: result.kind === "ALREADY_PROCESSED",
+  };
+}
+
+export async function checkInBooking(
+  requester: { id: string; role: UserRole },
+  input: CheckInBookingInput,
+) {
+  return prisma.$transaction(async (tx) => {
+    const candidate = await tx.booking.findUnique({
+      where: input.qrToken
+        ? { qrToken: input.qrToken }
+        : { bookingCode: input.bookingCode! },
+      select: { id: true },
+    });
+
+    if (!candidate) {
+      throw new AppError(
+        404,
+        "Không tìm thấy đơn đặt sân khớp mã QR",
+        "NOT_FOUND",
+      );
+    }
+
+    await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${candidate.id}::uuid FOR UPDATE`;
+
+    const booking = await tx.booking.findUnique({
+      where: { id: candidate.id },
+      include: {
+        pitch: {
+          include: {
+            complex: { select: { id: true, name: true, ownerId: true } },
+          },
+        },
+        user: { select: { id: true, fullName: true, phone: true } },
+      },
+    });
+
+    if (!booking) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+
+    if (
+      requester.role !== UserRole.ADMIN &&
+      booking.pitch.complex.ownerId !== requester.id
+    ) {
+      throw new AppError(
+        403,
+        "Bạn không phải chủ cụm sân của đơn đặt này",
+        "FORBIDDEN",
+      );
+    }
+
+    if (booking.source === BookingSource.OWNER_BLOCK) {
+      throw new AppError(
+        400,
+        "Không thể check-in cho khung giờ khóa sân thủ công",
+        "CANNOT_CHECK_IN_OWNER_BLOCK",
+      );
+    }
+
+    if (booking.status === BookingStatus.CHECKED_IN) {
+      throw new AppError(
+        409,
+        "Đơn này đã được check-in trước đó",
+        "ALREADY_CHECKED_IN",
+      );
+    }
+
+    if (booking.status !== BookingStatus.CONFIRMED) {
+      throw new AppError(
+        400,
+        `Không thể check-in đơn đang ở trạng thái ${booking.status}`,
+        "INVALID_BOOKING_STATUS",
+      );
+    }
+
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: { status: BookingStatus.CHECKED_IN },
+    });
+
+    await tx.bookingSlot.updateMany({
+      where: {
+        bookingId: booking.id,
+        isLinkedBlock: false,
+        status: BookingSlotStatus.CONFIRMED,
+      },
+      data: { status: BookingSlotStatus.CHECKED_IN },
+    });
+
+    return tx.booking.findUniqueOrThrow({
+      where: { id: booking.id },
+      include: {
+        user: { select: { id: true, fullName: true, phone: true } },
+        pitch: {
+          include: {
+            complex: { select: { id: true, name: true } },
+          },
+        },
+        slots: {
+          include: {
+            pitch: { select: { id: true, name: true, pitchType: true } },
+          },
+          orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
+        },
+      },
+    });
   });
 }
