@@ -1,8 +1,10 @@
-import express, { Request, Response, NextFunction } from "express";
+import express, { Request, Response } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 import { env } from "./config/env";
+import { errorHandler, notFoundHandler } from "./middlewares/error.middleware";
+import { authRouter } from "./modules/auth/auth.routes";
 
 const app = express();
 
@@ -24,14 +26,9 @@ app.get("/api/v1/health", (_req: Request, res: Response) => {
   });
 });
 
-// 404 handler (tránh dùng '*' để tương thích cả Express 4 và 5)
-app.use((_req: Request, res: Response) => {
-  res.status(404).json({ message: "Endpoint not found" });
-});
+app.use("/api/v1/auth", authRouter);
 
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  console.error(err);
-  res.status(500).json({ message: "Internal server error" });
-});
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 export default app;
