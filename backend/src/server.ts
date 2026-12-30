@@ -1,17 +1,15 @@
 import http from "http";
-import { Server } from "socket.io";
 import app from "./app";
 import { env } from "./config/env";
+import { initSocketServer } from "./config/socket";
 import { startExpireHoldsJob } from "./jobs/expire-holds.job";
+import { registerChatSocketHandlers } from "./modules/chat/chat.socket";
 
 const httpServer = http.createServer(app);
+const io = initSocketServer(httpServer);
+registerChatSocketHandlers(io);
 
-export const io = new Server(httpServer, {
-  cors: {
-    origin: env.CLIENT_ORIGIN === "*" ? "*" : env.CLIENT_ORIGIN.split(","),
-  },
-});
-
+// Giữ lại log debug (chỉ chạy sau khi socket vượt qua middleware JWT ở chat.socket.ts)
 io.on("connection", (socket) => {
   console.log(`Socket connected: ${socket.id}`);
 

@@ -6,10 +6,13 @@ import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middlewares/error.middleware";
 import { authRouter } from "./modules/auth/auth.routes";
 import { bookingsRouter } from "./modules/bookings/bookings.routes";
+import { chatRouter } from "./modules/chat/chat.routes";
 import { complexesRouter } from "./modules/complexes/complexes.routes";
 import { matchesRouter } from "./modules/matches/matches.routes";
+import { notificationsRouter } from "./modules/notifications/notifications.routes";
 import { ownerRouter } from "./modules/owner/owner.routes";
 import { pickupRouter } from "./modules/pickup/pickup.routes";
+import { reviewsRouter } from "./modules/reviews/reviews.routes";
 import { teamsRouter } from "./modules/teams/teams.routes";
 
 const app = express();
@@ -39,6 +42,9 @@ app.use("/api/v1/owner", ownerRouter);
 app.use("/api/v1/teams", teamsRouter);
 app.use("/api/v1/matches", matchesRouter);
 app.use("/api/v1/pickup", pickupRouter);
+app.use("/api/v1/chat", chatRouter);
+app.use("/api/v1/notifications", notificationsRouter);
+app.use("/api/v1/reviews", reviewsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
