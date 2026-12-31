@@ -1,7 +1,23 @@
-const API_BASE =
-  window.location.port === "4000"
-    ? "/api/v1"
-    : `${window.location.protocol === "file:" ? "http:" : window.location.protocol}//${window.location.hostname || "localhost"}:4000/api/v1`;
+const PROD_API_BASE = "https://match-matching-production.up.railway.app/api/v1";
+
+function resolveApiBase() {
+  if (window.location.port === "4000") return "/api/v1";
+  const host = window.location.hostname || "";
+  if (host === "match-matching-production.up.railway.app") return "/api/v1";
+  const isLocal =
+    window.location.protocol === "file:" ||
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    /^192\.168\./.test(host) ||
+    /^10\./.test(host);
+  if (isLocal) {
+    const protocol = window.location.protocol === "file:" ? "http:" : window.location.protocol;
+    return `${protocol}//${host || "localhost"}:4000/api/v1`;
+  }
+  return PROD_API_BASE;
+}
+
+const API_BASE = resolveApiBase();
 const STORAGE_KEYS = {
   access: "kp_admin_access_token",
   refresh: "kp_admin_refresh_token",
