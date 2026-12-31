@@ -183,7 +183,17 @@ function showApp() {
     .trim()
     .charAt(0)
     .toUpperCase();
+  void refreshPendingBadge();
   navigate(state.page);
+}
+
+async function refreshPendingBadge() {
+  try {
+    const res = await apiFetch("/admin/complexes?status=PENDING&limit=1");
+    updatePendingBadge(res.pagination?.total ?? 0);
+  } catch {
+    // ignore background badge refresh errors
+  }
 }
 
 function updatePendingBadge(count) {
@@ -454,7 +464,7 @@ async function renderOverview(root) {
                   ? data.recentMatches
                       .map(
                         (mItem) => `<tr>
-                          <td><div class="cell-title">${esc(mItem.hostTeam.name)}</div><div class="cell-sub">${mItem.opponentTeam ? `vs ${esc(mItem.opponentTeam.name)}` : esc(mItem.mode)}</div></td>
+                          <td><div class="cell-title">${esc(mItem.hostTeam.name)}</div><div class="cell-sub">${mItem.opponentTeam ? `vs ${esc(mItem.opponentTeam.name)}` : mItem.mode === "INTERNAL" ? "Nội bộ" : "Tìm đối thủ"}</div></td>
                           <td><div class="cell-title">${esc(mItem.booking.pitch.complex.name)}</div><div class="cell-sub">${esc(formatVnDateTime(mItem.booking.startAt))}</div></td>
                           <td>${matchStatusBadge(mItem.status)}</td>
                         </tr>`,
@@ -498,6 +508,7 @@ function bindApprovalButtons(container, onDone) {
               : "Đã chuyển về chờ duyệt.",
         );
         await onDone();
+        void refreshPendingBadge();
       } catch (err) {
         showToast(err.message, "error");
         btn.disabled = false;
@@ -658,6 +669,7 @@ async function renderComplexes(root) {
           await apiFetch(`/admin/complexes/${c.id}`, { method: "DELETE" });
           showToast(`Đã xóa cụm sân "${c.name}".`);
           closeModal();
+          void refreshPendingBadge();
           await renderComplexes(root);
         } catch (err) {
           errBox.textContent = err.message;
@@ -701,7 +713,7 @@ async function renderComplexes(root) {
             <label class="field"><span>Giờ mở cửa (HH:mm)</span><input name="openTime" value="${esc(c.openTime)}" required /></label>
             <label class="field"><span>Giờ đóng cửa (HH:mm / 24:00)</span><input name="closeTime" value="${esc(c.closeTime)}" required /></label>
           </div>
-          <label class="field"><span>Link Google Maps (hỗ trợ cả maps.app.goo.gl)</span><input name="googleMapsUrl" value="${esc(`https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lng}`)}" placeholder="Dán link từ Google Maps..." /></label>
+          <label class="field"><span>Link Google Maps (tùy chọn — dán link mới nếu muốn đổi vị trí)</span><input name="googleMapsUrl" value="" placeholder="Hiện tại: ${esc(c.lat)}, ${esc(c.lng)} — hỗ trợ maps.app.goo.gl" /></label>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" id="m-cancel">Hủy</button>
             <button type="submit" class="btn btn-primary">Lưu thay đổi</button>
@@ -711,6 +723,9 @@ async function renderComplexes(root) {
       document.getElementById("m-cancel").onclick = closeModal;
       document.getElementById("edit-complex-form").onsubmit = async (e) => {
         e.preventDefault();
+        const submitBtn = e.target.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Đang lưu...";
         const fd = new FormData(e.target);
         try {
           await apiFetch(`/admin/complexes/${c.id}`, {
@@ -733,6 +748,8 @@ async function renderComplexes(root) {
           await renderComplexes(root);
         } catch (err) {
           showToast(err.message, "error");
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Lưu thay đổi";
         }
       };
     });
@@ -794,10 +811,15 @@ async function openCreateComplexModal(onCreated) {
   openModal(
     "Thêm cụm sân & cấu hình sân con",
     `<form id="create-complex-form" class="form-stack">
+      ${
+        ownerOptions.length === 0
+          ? `<div class="alert alert-error">Chưa có tài khoản Chủ sân (OWNER) nào trong hệ thống. Hãy tạo tài khoản Chủ sân ở mục <strong>User</strong> trước khi thêm cụm sân.</div>`
+          : ""
+      }
       <div class="form-grid">
         <label class="field"><span>Tên cụm sân *</span><input name="name" required placeholder="VD: Sân Bóng MatchMax Arena" /></label>
         <label class="field"><span>Chủ sân quản lý *</span>
-          <select name="ownerId" required>
+          <select name="ownerId" required ${ownerOptions.length === 0 ? "disabled" : ""}>
             ${ownerOptions
               .map(
                 (o) =>
@@ -845,7 +867,7 @@ async function openCreateComplexModal(onCreated) {
       <div id="create-complex-err" class="alert alert-error hidden"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="m-cancel">Hủy</button>
-        <button type="submit" class="btn btn-primary" id="m-submit">Tạo cụm sân</button>
+        <button type="submit" class="btn btn-primary" id="m-submit" ${ownerOptions.length === 0 ? "disabled" : ""}>Tạo cụm sân</button>
       </div>
     </form>`,
   );
@@ -1086,6 +1108,7 @@ async function openCreateComplexModal(onCreated) {
       });
       showToast(`Đã tạo cụm sân "${payload.name}" (${payload.pitches.length} sân)!`);
       closeModal();
+      void refreshPendingBadge();
       await onCreated();
     } catch (err) {
       errBox.textContent = err.message;
@@ -1185,7 +1208,12 @@ function openManagePitchesModal(complex, onUpdated) {
   openModal(`Danh sách & cấu hình sân · ${complex.name}`, renderBody(complex));
 
   async function refreshModal() {
-    const res = await apiFetch(`/admin/complexes?search=${encodeURIComponent(complex.name)}&limit=50`);
+    const qs = new URLSearchParams({
+      search: complex.name,
+      limit: "100",
+      ...(complex.ownerId ? { ownerId: complex.ownerId } : {}),
+    });
+    const res = await apiFetch(`/admin/complexes?${qs}`);
     const fresh = (res.items || []).find((x) => x.id === complex.id);
     if (fresh) {
       openManagePitchesModal(fresh, onUpdated);
@@ -1366,6 +1394,8 @@ function openManagePitchesModal(complex, onUpdated) {
 
   document.getElementById("add-pitch-form").onsubmit = async (e) => {
     e.preventDefault();
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
     const fd = new FormData(e.target);
     try {
       await apiFetch(`/admin/complexes/${complex.id}/pitches`, {
@@ -1382,6 +1412,7 @@ function openManagePitchesModal(complex, onUpdated) {
       await refreshModal();
     } catch (err) {
       showToast(err.message, "error");
+      submitBtn.disabled = false;
     }
   };
 }
@@ -1758,6 +1789,9 @@ async function renderUsers(root) {
     document.getElementById("m-cancel").onclick = closeModal;
     document.getElementById("create-user-form").onsubmit = async (e) => {
       e.preventDefault();
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Đang tạo...";
       const fd = new FormData(e.target);
       try {
         await apiFetch("/admin/users", {
@@ -1775,6 +1809,8 @@ async function renderUsers(root) {
         await renderUsers(root);
       } catch (err) {
         showToast(err.message, "error");
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Tạo tài khoản";
       }
     };
   };
@@ -1783,6 +1819,7 @@ async function renderUsers(root) {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.toggleUser;
       const nextStatus = btn.dataset.nextStatus;
+      btn.disabled = true;
       try {
         await apiFetch(`/admin/users/${id}`, {
           method: "PATCH",
@@ -1796,6 +1833,7 @@ async function renderUsers(root) {
         await renderUsers(root);
       } catch (err) {
         showToast(err.message, "error");
+        btn.disabled = false;
       }
     });
   });
@@ -1837,6 +1875,9 @@ async function renderUsers(root) {
       document.getElementById("m-cancel").onclick = closeModal;
       document.getElementById("edit-user-form").onsubmit = async (e) => {
         e.preventDefault();
+        const submitBtn = e.target.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Đang lưu...";
         const fd = new FormData(e.target);
         const body = {
           fullName: String(fd.get("fullName") || "").trim(),
@@ -1869,6 +1910,8 @@ async function renderUsers(root) {
           await renderUsers(root);
         } catch (err) {
           showToast(err.message, "error");
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Lưu";
         }
       };
     });
@@ -1882,6 +1925,7 @@ async function renderUsers(root) {
         ownerId: btn.dataset.ownerComplexes,
         search: "",
         page: 1,
+        limit: state.filters.complexes.limit || 15,
       };
       navigate("complexes");
     });
@@ -1896,7 +1940,7 @@ async function renderUsers(root) {
         `Xóa tài khoản · ${u.fullName}`,
         ownedCount > 0
           ? `<div class="form-stack">
-              <div class="alert-error">Không thể xóa <strong>${esc(u.fullName)}</strong> vì đang quản lý <strong>${ownedCount} cụm sân</strong>. Hãy chuyển chủ sân cho các cụm sân này trước khi xóa tài khoản.</div>
+              <div class="alert alert-error">Không thể xóa <strong>${esc(u.fullName)}</strong> vì đang quản lý <strong>${ownedCount} cụm sân</strong>. Hãy chuyển chủ sân cho các cụm sân này trước khi xóa tài khoản.</div>
               <div class="modal-actions">
                 <button type="button" class="btn btn-ghost" id="m-cancel">Đóng</button>
                 <button type="button" class="btn btn-primary" id="m-view-owner-cx">Xem ${ownedCount} cụm sân ↗</button>
@@ -1904,7 +1948,7 @@ async function renderUsers(root) {
             </div>`
           : `<div class="form-stack">
               <p>Bạn có chắc chắn muốn xóa vĩnh viễn tài khoản <strong>${esc(u.fullName)}</strong> (${esc(u.email)})? Thao tác này không thể hoàn tác.</p>
-              <div id="del-user-err" class="alert-error hidden"></div>
+              <div id="del-user-err" class="alert alert-error hidden"></div>
               <div class="modal-actions">
                 <button type="button" class="btn btn-ghost" id="m-cancel">Hủy</button>
                 <button type="button" class="btn btn-danger" id="m-confirm-del-user">Xác nhận xóa</button>
@@ -1922,6 +1966,7 @@ async function renderUsers(root) {
             ownerId: u.id,
             search: "",
             page: 1,
+            limit: state.filters.complexes.limit || 15,
           };
           navigate("complexes");
         };
@@ -2003,8 +2048,13 @@ async function renderMatches(root) {
                         m.mode === "INTERNAL"
                           ? `<span class="badge badge-neutral">Nội bộ</span>`
                           : `<span class="badge badge-info">Đối đầu</span>`;
+                      const pickupStatusMap = {
+                        OPEN: "Đang tuyển",
+                        FULL: "Đã đủ",
+                        CLOSED: "Đã đóng",
+                      };
                       const pickup = m.pickupPost
-                        ? `${m.pickupPost.approvedCount}/${m.pickupPost.totalNeeded} (${esc(m.pickupPost.status)})`
+                        ? `${m.pickupPost.approvedCount}/${m.pickupPost.totalNeeded} (${esc(pickupStatusMap[m.pickupPost.status] || m.pickupPost.status)})`
                         : "Không tuyển";
                       return `<tr>
                         <td>
@@ -2019,8 +2069,8 @@ async function renderMatches(root) {
                         <td>${matchStatusBadge(m.status)}</td>
                         <td class="actions-cell">
                           <div class="actions-group">
-                            ${m.status !== "COMPLETED" && m.status !== "CANCELLED" ? `<button class="btn btn-ghost btn-sm" data-match-status="${esc(m.id)}" data-next-status="COMPLETED">Hoàn thành</button>` : ""}
-                            ${m.status !== "CANCELLED" ? `<button class="btn btn-danger btn-sm" data-match-status="${esc(m.id)}" data-next-status="CANCELLED">Hủy kèo</button>` : ""}
+                            ${m.status === "SCHEDULED" || m.status === "IN_PROGRESS" ? `<button class="btn btn-ghost btn-sm" data-match-status="${esc(m.id)}" data-next-status="COMPLETED">Hoàn thành</button>` : ""}
+                            ${m.status !== "CANCELLED" && m.status !== "COMPLETED" ? `<button class="btn btn-danger btn-sm" data-match-status="${esc(m.id)}" data-next-status="CANCELLED">Hủy kèo</button>` : ""}
                           </div>
                         </td>
                       </tr>`;
@@ -2059,6 +2109,7 @@ async function renderMatches(root) {
       ) {
         return;
       }
+      btn.disabled = true;
       try {
         await apiFetch(`/admin/matches/${id}/status`, {
           method: "PATCH",
@@ -2072,6 +2123,7 @@ async function renderMatches(root) {
         await renderMatches(root);
       } catch (err) {
         showToast(err.message, "error");
+        btn.disabled = false;
       }
     });
   });
@@ -2091,7 +2143,7 @@ function refundStatusBadge(b) {
     return `<span class="badge badge-danger">Từ chối hoàn</span>`;
   }
   if (b.status === "CANCELLED" && b.source === "ONLINE") {
-    return `<span class="badge badge-neutral">Mất cọc (0%)</span>`;
+    return `<span class="badge badge-neutral">Không hoàn tiền (0%)</span>`;
   }
   return `<span class="cell-sub">—</span>`;
 }
@@ -2122,6 +2174,7 @@ async function renderBookings(root) {
       <select id="bk-status">
         <option value="">Tất cả trạng thái</option>
         <option value="HOLD" ${f.status === "HOLD" ? "selected" : ""}>Giữ chỗ</option>
+        <option value="PENDING_CONFIRM" ${f.status === "PENDING_CONFIRM" ? "selected" : ""}>Chờ xác nhận</option>
         <option value="CONFIRMED" ${f.status === "CONFIRMED" ? "selected" : ""}>Đã xác nhận</option>
         <option value="CHECKED_IN" ${f.status === "CHECKED_IN" ? "selected" : ""}>Đã check-in</option>
         <option value="COMPLETED" ${f.status === "COMPLETED" ? "selected" : ""}>Hoàn thành</option>
@@ -2241,6 +2294,10 @@ async function renderBookings(root) {
       document.getElementById("m-cancel").onclick = closeModal;
       document.getElementById("refund-form").onsubmit = async (e) => {
         e.preventDefault();
+        const submitBtn = e.target.querySelector('button[type="submit"]');
+        const prevText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Đang xử lý...";
         const fd = new FormData(e.target);
         const note = String(fd.get("note") || "").trim();
         try {
@@ -2260,6 +2317,8 @@ async function renderBookings(root) {
           await renderBookings(root);
         } catch (err) {
           showToast(err.message, "error");
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevText;
         }
       };
     });

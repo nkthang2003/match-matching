@@ -1172,6 +1172,31 @@ export async function updateAdminMatchStatus(
       throw new AppError(404, "Không tìm thấy kèo bóng", "NOT_FOUND");
     }
 
+    if (match.status === MatchStatus.COMPLETED && status !== MatchStatus.COMPLETED) {
+      throw new AppError(
+        400,
+        "Không thể đổi trạng thái của kèo đã hoàn thành",
+        "MATCH_ALREADY_COMPLETED",
+      );
+    }
+    if (match.status === MatchStatus.CANCELLED && status !== MatchStatus.CANCELLED) {
+      throw new AppError(
+        400,
+        "Không thể đổi trạng thái của kèo đã hủy",
+        "MATCH_ALREADY_CANCELLED",
+      );
+    }
+    if (
+      match.status === MatchStatus.LOOKING_FOR_OPPONENT &&
+      status === MatchStatus.COMPLETED
+    ) {
+      throw new AppError(
+        400,
+        "Kèo đang tìm đối thủ chưa thể đánh dấu hoàn thành",
+        "MATCH_NO_OPPONENT",
+      );
+    }
+
     const updated = await tx.match.update({
       where: { id: match.id },
       data: { status },
@@ -1213,6 +1238,16 @@ export async function listAdminBookings(query: AdminListBookingsQuery) {
             {
               user: {
                 fullName: { contains: query.search, mode: "insensitive" },
+              },
+            },
+            {
+              user: {
+                phone: { contains: query.search, mode: "insensitive" },
+              },
+            },
+            {
+              user: {
+                email: { contains: query.search, mode: "insensitive" },
               },
             },
             {
