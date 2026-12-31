@@ -33,7 +33,13 @@
         }
       ],
       "expo-secure-store",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "MatchMax cần quyền truy cập camera để quét mã QR check-in sân bóng."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

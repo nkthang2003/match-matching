@@ -332,6 +332,7 @@ export interface BookingBase {
 export interface BookingListItem extends BookingBase {
   pitch: BookingPitchSummary;
   slots: BookingSlotSummary[];
+  match?: { id: string; status: string } | null;
 }
 
 export interface CheckInQrInfo {

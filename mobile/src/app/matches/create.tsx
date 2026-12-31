@@ -33,6 +33,7 @@ export default function CreateMatchScreen() {
   const teams = useQuery({ queryKey: ["teams", "me"], queryFn: listMyTeamsApi });
   const [bookingId, setBookingId] = useState<string>();
   const [bookingDropdownOpen, setBookingDropdownOpen] = useState(false);
+  const [nowMs] = useState(() => Date.now());
   const [hostTeamId, setHostTeamId] = useState<string>();
   const [teamDropdownOpen, setTeamDropdownOpen] = useState(false);
   const [mode, setMode] = useState<MatchMode>("VERSUS_TEAM");
@@ -46,7 +47,11 @@ export default function CreateMatchScreen() {
   const [positions, setPositions] = useState<PlayerPosition[]>([]);
   const [autoApprove, setAutoApprove] = useState(false);
   const [pickupNote, setPickupNote] = useState("");
-  const selectedBooking = (bookings.data ?? []).find((b) => b.id === bookingId) ?? null;
+  const allBookings = (bookings.data ?? []).filter(
+    (b) => new Date(b.endAt).getTime() > nowMs,
+  );
+  const selectedBooking =
+    allBookings.find((b) => b.id === bookingId && !b.match) ?? null;
   const captainedTeams = (teams.data ?? []).filter((team) => team.captainId === user?.id);
   const selectedHostTeam = captainedTeams.find((team) => team.id === hostTeamId) ?? null;
   const feeAmount = parseDigitsNumber(feePerPlayer);
@@ -56,7 +61,7 @@ export default function CreateMatchScreen() {
     Number(totalNeeded) <= 30 &&
     Number.isFinite(feeAmount) &&
     feeAmount >= 0;
-  const valid = Boolean(bookingId && hostTeamId && (!recruitPickup || pickupValid));
+  const valid = Boolean(selectedBooking && hostTeamId && (!recruitPickup || pickupValid));
   const mutation = useMutation({
     mutationFn: () => createMatchApi({
       bookingId: bookingId!,
@@ -91,7 +96,7 @@ export default function CreateMatchScreen() {
       <Label text="Chọn sân đã đặt *" />
       {bookings.isLoading ? (
         <ActivityIndicator />
-      ) : bookings.data?.length ? (
+      ) : allBookings.length ? (
         <View style={styles.dropdownWrap}>
           <Pressable
             style={[
@@ -130,17 +135,21 @@ export default function CreateMatchScreen() {
 
           {bookingDropdownOpen ? (
             <View style={styles.dropdownMenu}>
-              {bookings.data.map((booking, idx) => {
-                const active = bookingId === booking.id;
+              {allBookings.map((booking, idx) => {
+                const hasMatch = Boolean(booking.match);
+                const active = !hasMatch && bookingId === booking.id;
                 return (
                   <Pressable
                     key={booking.id}
+                    disabled={hasMatch}
                     style={[
                       styles.dropdownItem,
                       idx > 0 && styles.dropdownItemDivider,
                       active && styles.dropdownItemActive,
+                      hasMatch && styles.dropdownItemDisabled,
                     ]}
                     onPress={() => {
+                      if (hasMatch) return;
                       setBookingId(booking.id);
                       setBookingDropdownOpen(false);
                     }}
@@ -150,6 +159,7 @@ export default function CreateMatchScreen() {
                         style={[
                           styles.dropdownItemTitle,
                           active && styles.dropdownItemTitleActive,
+                          hasMatch && styles.dropdownItemTitleDisabled,
                         ]}
                         numberOfLines={1}
                       >
@@ -160,7 +170,9 @@ export default function CreateMatchScreen() {
                         {booking.bookingCode}
                       </Text>
                     </View>
-                    {active ? (
+                    {hasMatch ? (
+                      <Text style={styles.alreadyMatchedBadge}>Đã tạo kèo</Text>
+                    ) : active ? (
                       <Ionicons
                         name="checkmark-circle"
                         size={20}
@@ -401,8 +413,20 @@ const styles = StyleSheet.create({
     borderTopColor: "#EEF2F0",
   },
   dropdownItemActive: { backgroundColor: "#F0FDF4" },
+  dropdownItemDisabled: { backgroundColor: "#F8FAFC", opacity: 0.65 },
   dropdownItemTitle: { color: "#14201A", fontSize: 14, fontWeight: "700" },
   dropdownItemTitleActive: { color: "#0A6631", fontWeight: "800" },
+  dropdownItemTitleDisabled: { color: "#64748B" },
+  alreadyMatchedBadge: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#64748B",
+    backgroundColor: "#E2E8F0",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    overflow: "hidden",
+  },
   stepper: {
     flexDirection: "row",
     alignItems: "center",

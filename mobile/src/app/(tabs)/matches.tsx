@@ -33,6 +33,9 @@ export default function MatchesTab() {
     enabled: Boolean(user && user.role !== "OWNER"),
   });
   const myTeamIds = new Set((myTeams.data ?? []).map((team) => team.id));
+  const isCaptainOfAnyTeam = Boolean(
+    user && (myTeams.data ?? []).some((team) => team.captainId === user.id),
+  );
   const matches = useInfiniteQuery({
     queryKey: ["matches", "list", matchMode, matchStatus, level, district, date],
     queryFn: ({ pageParam }) => listMatchesApi({ mode: matchMode || undefined, status: matchStatus || undefined, skillLevel: level || undefined, district: district.trim() || undefined, date: date.trim() || undefined, page: pageParam, limit: 12 }),
@@ -121,7 +124,9 @@ export default function MatchesTab() {
           />
         )
       } ListEmptyComponent={<Center><Text style={styles.emptyTitle}>Không có kết quả phù hợp</Text><Text style={styles.muted}>Hãy đổi bộ lọc hoặc kéo xuống để tải lại.</Text></Center>} ListFooterComponent={section !== "MINE" && infinite.hasNextPage ? <Button label={infinite.isFetchingNextPage ? "Đang tải..." : "Tải thêm"} disabled={infinite.isFetchingNextPage} onPress={() => void infinite.fetchNextPage()} /> : undefined} />}
-    <Pressable style={styles.fab} onPress={() => router.push("/matches/create")}><Text style={styles.fabText}>＋ Tạo kèo</Text></Pressable>
+    {isCaptainOfAnyTeam ? (
+      <Pressable style={styles.fab} onPress={() => router.push("/matches/create")}><Text style={styles.fabText}>＋ Tạo kèo</Text></Pressable>
+    ) : null}
   </SafeAreaView>;
 }
 

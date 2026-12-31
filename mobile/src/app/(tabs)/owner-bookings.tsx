@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Redirect, useRouter } from "expo-router";
 import { useMemo, useState } from "react";
@@ -5,6 +6,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -81,6 +83,7 @@ export default function OwnerBookingsTabScreen() {
     undefined,
   );
   const [unpaidOnly, setUnpaidOnly] = useState(false);
+  const [complexPickerOpen, setComplexPickerOpen] = useState(false);
 
   const isOwner = role === "OWNER" || role === "ADMIN";
 
@@ -326,50 +329,106 @@ export default function OwnerBookingsTabScreen() {
       </View>
 
       {complexes.length > 1 ? (
-        <View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
+        <View style={styles.dropdownWrap}>
+          <Pressable
+            style={styles.dropdownBtn}
+            onPress={() => setComplexPickerOpen(true)}
           >
-            <Pressable
-              style={[
-                styles.chip,
-                complexId === undefined && styles.chipDarkActive,
-              ]}
-              onPress={() => setComplexId(undefined)}
-            >
-              <Text
-                style={[
-                  styles.chipText,
-                  complexId === undefined && styles.chipTextActive,
-                ]}
-              >
-                Tất cả cụm sân
+            <View style={styles.dropdownLeft}>
+              <Ionicons name="business-outline" size={16} color="#0F8A43" />
+              <Text style={styles.dropdownText} numberOfLines={1}>
+                {complexId
+                  ? (complexes.find((c) => c.id === complexId)?.name ??
+                    "Cụm sân")
+                  : "Tất cả cụm sân"}
               </Text>
-            </Pressable>
-            {complexes.map((c) => {
-              const active = c.id === complexId;
-              return (
-                <Pressable
-                  key={c.id}
-                  style={[styles.chip, active && styles.chipDarkActive]}
-                  onPress={() => setComplexId(c.id)}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      active && styles.chipTextActive,
-                    ]}
-                  >
-                    {c.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+            </View>
+            <Ionicons name="chevron-down" size={17} color="#64748B" />
+          </Pressable>
         </View>
       ) : null}
+
+      <Modal
+        visible={complexPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setComplexPickerOpen(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setComplexPickerOpen(false)}
+        >
+          <Pressable style={styles.modalSheet} onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Chọn cụm sân</Text>
+              <Pressable
+                onPress={() => setComplexPickerOpen(false)}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={22} color="#475569" />
+              </Pressable>
+            </View>
+            <ScrollView style={styles.modalList}>
+              <Pressable
+                style={[
+                  styles.modalOption,
+                  complexId === undefined && styles.modalOptionActive,
+                ]}
+                onPress={() => {
+                  setComplexId(undefined);
+                  setComplexPickerOpen(false);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.modalOptionText,
+                    complexId === undefined && styles.modalOptionTextActive,
+                  ]}
+                >
+                  Tất cả cụm sân
+                </Text>
+                {complexId === undefined ? (
+                  <Ionicons name="checkmark" size={18} color="#0F8A43" />
+                ) : null}
+              </Pressable>
+              {complexes.map((c) => {
+                const active = c.id === complexId;
+                return (
+                  <Pressable
+                    key={c.id}
+                    style={[
+                      styles.modalOption,
+                      active && styles.modalOptionActive,
+                    ]}
+                    onPress={() => {
+                      setComplexId(c.id);
+                      setComplexPickerOpen(false);
+                    }}
+                  >
+                    <View style={styles.modalOptionCopy}>
+                      <Text
+                        style={[
+                          styles.modalOptionText,
+                          active && styles.modalOptionTextActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {c.name}
+                      </Text>
+                      <Text style={styles.modalOptionSub} numberOfLines={1}>
+                        {c.district}
+                      </Text>
+                    </View>
+                    {active ? (
+                      <Ionicons name="checkmark" size={18} color="#0F8A43" />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <View>
         <ScrollView
@@ -487,31 +546,89 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#F5F7F6" },
   topBar: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 8,
     paddingHorizontal: 16,
     paddingTop: 12,
     paddingBottom: 6,
   },
-  countText: { fontSize: 13, fontWeight: "700", color: "#475569" },
-  shortcutRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  countText: { fontSize: 13, fontWeight: "700", color: "#475569", flexShrink: 1 },
+  shortcutRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 1,
+  },
   revenueShortcut: {
     backgroundColor: "#E6F5EC",
     borderWidth: 1,
     borderColor: "#86EFAC",
     borderRadius: 999,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 6,
   },
   revenueShortcutText: { color: "#0A6631", fontSize: 12, fontWeight: "800" },
   qrShortcut: {
     backgroundColor: "#14201A",
     borderRadius: 999,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 7,
   },
   qrShortcutText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   filterRow: { paddingHorizontal: 16, paddingVertical: 5, gap: 8 },
+  dropdownWrap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 6 },
+  dropdownBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    borderRadius: 11,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  dropdownLeft: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
+  dropdownText: { fontSize: 13.5, fontWeight: "700", color: "#14201A", flex: 1 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    justifyContent: "flex-end",
+  },
+  modalSheet: {
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    paddingBottom: 28,
+    maxHeight: "65%",
+    gap: 10,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  modalTitle: { fontSize: 16, fontWeight: "800", color: "#14201A" },
+  modalList: { maxHeight: 340 },
+  modalOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+  },
+  modalOptionActive: { backgroundColor: "#ECFDF5" },
+  modalOptionCopy: { flex: 1, gap: 2 },
+  modalOptionText: { fontSize: 14, fontWeight: "600", color: "#14201A" },
+  modalOptionTextActive: { color: "#0A6631", fontWeight: "800" },
+  modalOptionSub: { fontSize: 12, color: "#64748B" },
   chip: {
     backgroundColor: "#FFFFFF",
     borderWidth: 1,

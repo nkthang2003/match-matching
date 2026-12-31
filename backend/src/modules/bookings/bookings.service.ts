@@ -514,6 +514,12 @@ export async function listMyBookings(
           },
           orderBy: { isLinkedBlock: "asc" },
         },
+        match: {
+          select: {
+            id: true,
+            status: true,
+          },
+        },
       },
     }),
     prisma.booking.count({ where }),

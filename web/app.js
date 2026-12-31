@@ -29,7 +29,7 @@ const PAGE_META = {
     subtitle: "Duyệt cụm sân mới, điều chỉnh giờ mở/đóng cửa và bật/tắt sân",
   },
   users: {
-    title: "Quản lý Chủ sân & Cầu thủ",
+    title: "Quản lý User",
     subtitle: "Phân quyền vai trò, tạm khóa tài khoản, tạo chủ sân và chỉnh điểm uy tín",
   },
   matches: {
@@ -933,11 +933,59 @@ async function openCreateComplexModal(onCreated) {
       card.querySelectorAll("input[data-child-uid]").forEach((cb) => {
         cb.onchange = () => {
           const childUid = Number(cb.dataset.childUid);
+          const collectDescendants = (rootUid, visited = new Set()) => {
+            const node = draftPitches.find((x) => x.uid === rootUid);
+            if (!node) return visited;
+            for (const subUid of node.childUids || []) {
+              if (!visited.has(subUid)) {
+                visited.add(subUid);
+                collectDescendants(subUid, visited);
+              }
+            }
+            return visited;
+          };
+
           if (cb.checked) {
-            if (!item.childUids.includes(childUid)) item.childUids.push(childUid);
+            const toAdd = [childUid, ...collectDescendants(childUid)];
+            for (const targetUid of toAdd) {
+              if (targetUid !== item.uid && !item.childUids.includes(targetUid)) {
+                item.childUids.push(targetUid);
+              }
+            }
+            // Nếu đã chọn đủ tất cả sân thành phần của 1 sân cha (nhỏ hơn sân hiện tại) -> tự chọn luôn sân cha đó
+            let changed = true;
+            while (changed) {
+              changed = false;
+              for (const candidate of draftPitches) {
+                if (
+                  candidate.uid === item.uid ||
+                  candidate.pitchType >= item.pitchType ||
+                  item.childUids.includes(candidate.uid) ||
+                  !(candidate.childUids && candidate.childUids.length > 0)
+                ) {
+                  continue;
+                }
+                const allIncluded = candidate.childUids.every((subUid) =>
+                  item.childUids.includes(subUid),
+                );
+                if (allIncluded) {
+                  item.childUids.push(candidate.uid);
+                  changed = true;
+                }
+              }
+            }
           } else {
-            item.childUids = item.childUids.filter((cid) => cid !== childUid);
+            const toRemove = new Set([childUid, ...collectDescendants(childUid)]);
+            item.childUids = item.childUids.filter((cid) => {
+              if (toRemove.has(cid)) return false;
+              // Nếu bỏ chọn 1 sân con (vd 5A) thì tự bỏ luôn sân trung gian (vd 7A) chứa sân đó
+              for (const subUid of collectDescendants(cid)) {
+                if (toRemove.has(subUid)) return false;
+              }
+              return true;
+            });
           }
+          renderDraftPitches();
         };
       });
       card.querySelector("[data-remove-draft]").onclick = () => {
@@ -1206,6 +1254,80 @@ function openManagePitchesModal(complex, onUpdated) {
       document.getElementById("cancel-links").onclick = () => {
         slot.innerHTML = "";
       };
+      const collectPitchDescendants = (rootId, visited = new Set()) => {
+        const node = complex.pitches.find((p) => p.id === rootId);
+        if (!node) return visited;
+        for (const link of node.childLinks || []) {
+          const subId = link.childPitch?.id;
+          if (subId && !visited.has(subId)) {
+            visited.add(subId);
+            collectPitchDescendants(subId, visited);
+          }
+        }
+        return visited;
+      };
+      slot.querySelectorAll("input[data-edit-child]").forEach((cb) => {
+        cb.onchange = () => {
+          const childId = cb.dataset.editChild;
+          if (cb.checked) {
+            const descendants = collectPitchDescendants(childId);
+            for (const subId of descendants) {
+              const subCb = slot.querySelector(
+                `input[data-edit-child="${subId}"]`,
+              );
+              if (subCb) subCb.checked = true;
+            }
+            // Nếu đã chọn đủ tất cả sân thành phần của 1 sân cha (nhỏ hơn sân hiện tại) -> tự chọn luôn sân cha đó
+            let changed = true;
+            while (changed) {
+              changed = false;
+              for (const candidate of eligible) {
+                const candCb = slot.querySelector(
+                  `input[data-edit-child="${candidate.id}"]`,
+                );
+                if (!candCb || candCb.checked) continue;
+                const directChildIds = (candidate.childLinks || [])
+                  .map((link) => link.childPitch?.id)
+                  .filter(Boolean);
+                if (directChildIds.length === 0) continue;
+                const allIncluded = directChildIds.every((subId) => {
+                  const subCb = slot.querySelector(
+                    `input[data-edit-child="${subId}"]`,
+                  );
+                  return Boolean(subCb && subCb.checked);
+                });
+                if (allIncluded) {
+                  candCb.checked = true;
+                  changed = true;
+                }
+              }
+            }
+          } else {
+            const toRemove = new Set([
+              childId,
+              ...collectPitchDescendants(childId),
+            ]);
+            for (const remId of toRemove) {
+              const remCb = slot.querySelector(
+                `input[data-edit-child="${remId}"]`,
+              );
+              if (remCb) remCb.checked = false;
+            }
+            // Bỏ chọn 1 sân con -> tự bỏ chọn luôn các sân trung gian chứa sân đó
+            slot
+              .querySelectorAll("input[data-edit-child]:checked")
+              .forEach((checkedCb) => {
+                const otherId = checkedCb.dataset.editChild;
+                for (const subId of collectPitchDescendants(otherId)) {
+                  if (toRemove.has(subId)) {
+                    checkedCb.checked = false;
+                    break;
+                  }
+                }
+              });
+          }
+        };
+      });
       document.getElementById("save-links").onclick = async () => {
         const childPitchIds = Array.from(
           slot.querySelectorAll("input[data-edit-child]:checked"),

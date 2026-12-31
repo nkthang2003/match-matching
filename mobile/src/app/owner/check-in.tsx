@@ -1,9 +1,13 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CameraView, useCameraPermissions } from "expo-camera";
 import { Redirect, Stack } from "expo-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -28,6 +32,10 @@ type InputMode = "bookingCode" | "qrToken";
 export default function OwnerCheckInScreen() {
   const user = useAuthStore((state) => state.user);
   const queryClient = useQueryClient();
+  const [permission, requestPermission] = useCameraPermissions();
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const scanLockRef = useRef(false);
   const [mode, setMode] = useState<InputMode>("bookingCode");
   const [value, setValue] = useState("");
   const [result, setResult] = useState<CheckInBooking | null>(null);
@@ -35,7 +43,8 @@ export default function OwnerCheckInScreen() {
     useState<CollectPaymentTarget | null>(null);
 
   const checkIn = useMutation({
-    mutationFn: () => checkInBookingApi({ [mode]: value.trim() }),
+    mutationFn: (payload: { bookingCode?: string; qrToken?: string }) =>
+      checkInBookingApi(payload),
     onMutate: () => setResult(null),
     onSuccess: (booking) => {
       setResult(booking);
@@ -46,6 +55,56 @@ export default function OwnerCheckInScreen() {
 
   if (user && user.role !== "OWNER" && user.role !== "ADMIN") {
     return <Redirect href="/profile" />;
+  }
+
+  function submitManual() {
+    const trimmed = value.trim();
+    if (!trimmed || checkIn.isPending) return;
+    checkIn.mutate({ [mode]: trimmed });
+  }
+
+  async function openScanner() {
+    if (checkIn.isPending) return;
+    try {
+      const current = permission?.granted
+        ? permission
+        : await requestPermission();
+      if (!current?.granted) {
+        Alert.alert(
+          "Chưa có quyền camera",
+          "Vui lòng cấp quyền truy cập camera trong Cài đặt để quét mã QR check-in của khách.",
+        );
+        return;
+      }
+      scanLockRef.current = false;
+      setTorchOn(false);
+      checkIn.reset();
+      setScannerOpen(true);
+    } catch {
+      Alert.alert(
+        "Không mở được camera",
+        "Vui lòng thử lại hoặc nhập mã đặt sân thủ công bên dưới.",
+      );
+    }
+  }
+
+  function handleBarcodeScanned({ data }: { data: string }) {
+    if (scanLockRef.current) return;
+    const raw = (data ?? "").trim();
+    if (!raw) return;
+    scanLockRef.current = true;
+    setScannerOpen(false);
+    setTorchOn(false);
+
+    if (raw.startsWith("PM-")) {
+      setMode("bookingCode");
+      setValue(raw);
+      checkIn.mutate({ bookingCode: raw });
+      return;
+    }
+    setMode("qrToken");
+    setValue(raw);
+    checkIn.mutate({ qrToken: raw });
   }
 
   function changeMode(next: InputMode) {
@@ -68,7 +127,23 @@ export default function OwnerCheckInScreen() {
           keyboardShouldPersistTaps="handled"
         >
           <View style={styles.card}>
-            <Text style={styles.title}>Check-in thủ công</Text>
+            <Text style={styles.title}>Quét mã QR check-in</Text>
+            <Text style={styles.muted}>
+              Dùng camera để quét thẻ check-in QR trên điện thoại của khách (tự
+              động nhận diện cả mã QR động 2 phút lẫn mã đặt sân).
+            </Text>
+            <Pressable
+              style={[styles.scanButton, checkIn.isPending && styles.disabled]}
+              disabled={checkIn.isPending}
+              onPress={() => void openScanner()}
+            >
+              <Ionicons name="qr-code-outline" size={20} color="#FFFFFF" />
+              <Text style={styles.buttonText}>Mở camera quét mã QR</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.subTitle}>Hoặc check-in thủ công</Text>
             <Text style={styles.muted}>
               Nhập mã trên thẻ đặt sân của khách. Mỗi đơn chỉ có thể check-in một lần.
             </Text>
@@ -106,9 +181,7 @@ export default function OwnerCheckInScreen() {
               autoCorrect={false}
               editable={!checkIn.isPending}
               returnKeyType="done"
-              onSubmitEditing={() => {
-                if (value.trim() && !checkIn.isPending) checkIn.mutate();
-              }}
+              onSubmitEditing={submitManual}
             />
             {checkIn.error ? (
               <View style={styles.errorBox}>
@@ -121,7 +194,7 @@ export default function OwnerCheckInScreen() {
             <Pressable
               style={[styles.button, (!value.trim() || checkIn.isPending) && styles.disabled]}
               disabled={!value.trim() || checkIn.isPending}
-              onPress={() => checkIn.mutate()}
+              onPress={submitManual}
             >
               {checkIn.isPending ? (
                 <ActivityIndicator color="#FFFFFF" />
@@ -152,6 +225,65 @@ export default function OwnerCheckInScreen() {
           ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={scannerOpen}
+        animationType="slide"
+        onRequestClose={() => {
+          setScannerOpen(false);
+          setTorchOn(false);
+        }}
+      >
+        <View style={styles.scannerRoot}>
+          <CameraView
+            style={StyleSheet.absoluteFill}
+            facing="back"
+            enableTorch={torchOn}
+            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+            onBarcodeScanned={handleBarcodeScanned}
+          />
+          <View style={styles.scannerOverlay}>
+            <View style={styles.scannerTopBar}>
+              <Pressable
+                style={styles.scannerIconBtn}
+                onPress={() => {
+                  setScannerOpen(false);
+                  setTorchOn(false);
+                }}
+              >
+                <Ionicons name="close" size={24} color="#FFFFFF" />
+              </Pressable>
+              <Text style={styles.scannerTitle}>Quét mã QR check-in</Text>
+              <Pressable
+                style={[
+                  styles.scannerIconBtn,
+                  torchOn && styles.scannerIconBtnOn,
+                ]}
+                onPress={() => setTorchOn((prev) => !prev)}
+              >
+                <Ionicons
+                  name={torchOn ? "flash" : "flash-outline"}
+                  size={21}
+                  color="#FFFFFF"
+                />
+              </Pressable>
+            </View>
+
+            <View style={styles.scannerFrameWrap}>
+              <View style={styles.scannerFrame}>
+                <View style={[styles.corner, styles.cornerTL]} />
+                <View style={[styles.corner, styles.cornerTR]} />
+                <View style={[styles.corner, styles.cornerBL]} />
+                <View style={[styles.corner, styles.cornerBR]} />
+              </View>
+            </View>
+
+            <Text style={styles.scannerHint}>
+              Đưa mã QR trên thẻ đặt sân của khách vào giữa khung hình
+            </Text>
+          </View>
+        </View>
+      </Modal>
 
       <CollectPaymentModal
         visible={Boolean(collectTarget)}
@@ -257,6 +389,87 @@ const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 36, gap: 16 },
   card: { backgroundColor: "#FFFFFF", borderRadius: 14, borderWidth: 1, borderColor: "#DCE5DF", padding: 16, gap: 12 },
   title: { fontSize: 20, fontWeight: "900", color: "#14201A" },
+  subTitle: { fontSize: 16, fontWeight: "800", color: "#14201A" },
+  scanButton: {
+    flexDirection: "row",
+    gap: 8,
+    backgroundColor: "#0F8A43",
+    borderRadius: 11,
+    minHeight: 50,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scannerRoot: { flex: 1, backgroundColor: "#000000" },
+  scannerOverlay: {
+    flex: 1,
+    justifyContent: "space-between",
+    paddingTop: 52,
+    paddingBottom: 48,
+    paddingHorizontal: 20,
+    backgroundColor: "rgba(0, 0, 0, 0.25)",
+  },
+  scannerTopBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  scannerIconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(15, 23, 42, 0.6)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scannerIconBtnOn: { backgroundColor: "#0F8A43" },
+  scannerTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
+  scannerFrameWrap: { alignItems: "center", justifyContent: "center" },
+  scannerFrame: { width: 248, height: 248, position: "relative" },
+  corner: {
+    position: "absolute",
+    width: 34,
+    height: 34,
+    borderColor: "#22C55E",
+  },
+  cornerTL: {
+    top: 0,
+    left: 0,
+    borderTopWidth: 4,
+    borderLeftWidth: 4,
+    borderTopLeftRadius: 10,
+  },
+  cornerTR: {
+    top: 0,
+    right: 0,
+    borderTopWidth: 4,
+    borderRightWidth: 4,
+    borderTopRightRadius: 10,
+  },
+  cornerBL: {
+    bottom: 0,
+    left: 0,
+    borderBottomWidth: 4,
+    borderLeftWidth: 4,
+    borderBottomLeftRadius: 10,
+  },
+  cornerBR: {
+    bottom: 0,
+    right: 0,
+    borderBottomWidth: 4,
+    borderRightWidth: 4,
+    borderBottomRightRadius: 10,
+  },
+  scannerHint: {
+    color: "#FFFFFF",
+    fontSize: 13.5,
+    fontWeight: "600",
+    textAlign: "center",
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    overflow: "hidden",
+  },
   muted: { color: "#64748B", fontSize: 13, lineHeight: 19 },
   tabs: { flexDirection: "row", backgroundColor: "#EEF2F0", borderRadius: 10, padding: 3 },
   tab: { flex: 1, alignItems: "center", paddingVertical: 9, borderRadius: 8 },
