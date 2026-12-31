@@ -52,6 +52,17 @@ const updatePhoneSchema = z.preprocess(
     .nullable(),
 );
 
+const avatarValueSchema = z
+  .string()
+  .trim()
+  .refine(
+    (val) =>
+      val.startsWith("preset:") ||
+      /^https?:\/\/\S+$/i.test(val),
+    "Ảnh đại diện không hợp lệ",
+  )
+  .nullable();
+
 export const updateProfileSchema = z
   .object({
     fullName: z
@@ -61,6 +72,7 @@ export const updateProfileSchema = z
       .max(100, "Họ tên tối đa 100 ký tự")
       .optional(),
     phone: updatePhoneSchema.optional(),
+    avatarUrl: avatarValueSchema.optional(),
     skillLevel: z
       .enum(["BEGINNER", "INTERMEDIATE", "ADVANCED", "SEMI_PRO"])
       .optional(),

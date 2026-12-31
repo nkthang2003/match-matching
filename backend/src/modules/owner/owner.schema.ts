@@ -1,4 +1,9 @@
-import { BookingSource, BookingStatus, PitchSurface } from "@prisma/client";
+import {
+  BookingSource,
+  BookingStatus,
+  PaymentProvider,
+  PitchSurface,
+} from "@prisma/client";
 import { z } from "zod";
 import { isValidCalendarDate } from "../../utils/vn-time";
 
@@ -30,6 +35,17 @@ export const ownerPitchIdParamsSchema = z.object({
 
 export const ownerBookingIdParamsSchema = z.object({
   id: z.uuid("ID đơn đặt sân không hợp lệ"),
+});
+
+export const collectPaymentSchema = z.object({
+  amount: z
+    .number()
+    .int("Số tiền phải là số nguyên")
+    .positive("Số tiền thu phải lớn hơn 0")
+    .max(50000000)
+    .optional(),
+  method: z.enum([PaymentProvider.CASH, PaymentProvider.OTHER]),
+  note: z.string().trim().max(255).optional(),
 });
 
 export const createComplexSchema = z.object({
@@ -115,6 +131,13 @@ export type ReplacePitchLinksInput = z.infer<typeof replacePitchLinksSchema>;
 export type ListOwnerBookingsQuery = z.infer<
   typeof listOwnerBookingsQuerySchema
 >;
+export const ownerRevenueQuerySchema = z.object({
+  period: z.enum(["day", "week", "month"]).default("week"),
+  complexId: z.uuid("ID cụm sân không hợp lệ").optional(),
+});
+
 export type CreateManualBookingInput = z.infer<
   typeof createManualBookingSchema
 >;
+export type CollectPaymentInput = z.infer<typeof collectPaymentSchema>;
+export type OwnerRevenueQuery = z.infer<typeof ownerRevenueQuerySchema>;

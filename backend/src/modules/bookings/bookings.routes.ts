@@ -7,17 +7,21 @@ import {
   checkInBookingController,
   createHoldBookingController,
   getBookingByIdController,
+  getBookingCheckInQrController,
   listMyBookingsController,
   mockConfirmPaymentController,
   payBookingController,
+  payRemainingBookingController,
 } from "./bookings.controller";
 import {
   bookingIdParamsSchema,
+  cancelBookingSchema,
   checkInBookingSchema,
   holdBookingSchema,
   listMyBookingsQuerySchema,
   mockConfirmPaymentSchema,
   payBookingSchema,
+  payRemainingSchema,
   paymentIdParamsSchema,
 } from "./bookings.schema";
 
@@ -47,6 +51,11 @@ bookingsRouter.post(
   mockConfirmPaymentController,
 );
 bookingsRouter.get(
+  "/:id/check-in-qr",
+  validate({ params: bookingIdParamsSchema }),
+  getBookingCheckInQrController,
+);
+bookingsRouter.get(
   "/:id",
   validate({ params: bookingIdParamsSchema }),
   getBookingByIdController,
@@ -57,7 +66,12 @@ bookingsRouter.post(
   payBookingController,
 );
 bookingsRouter.post(
+  "/:id/pay-remaining",
+  validate({ params: bookingIdParamsSchema, body: payRemainingSchema }),
+  payRemainingBookingController,
+);
+bookingsRouter.post(
   "/:id/cancel",
-  validate({ params: bookingIdParamsSchema }),
+  validate({ params: bookingIdParamsSchema, body: cancelBookingSchema }),
   cancelHoldBookingController,
 );

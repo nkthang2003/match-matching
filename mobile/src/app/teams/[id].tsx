@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
@@ -12,6 +12,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  PresetAvatar,
+  PresetAvatarPicker,
+  TEAM_LOGO_PRESETS,
+} from "@/components/ui/preset-avatar";
 import {
   cancelTeamInvitationApi,
   getTeamApi,
@@ -34,15 +39,17 @@ const LEVELS: { value: SkillLevel; label: string }[] = [
 export default function TeamDetailScreen() {
   const p = useLocalSearchParams<{ id?: string | string[] }>();
   const id = Array.isArray(p.id) ? (p.id[0] ?? "") : (p.id ?? "");
+  const router = useRouter();
   const user = useAuthStore((x) => x.user);
   const client = useQueryClient();
 
   const [email, setEmail] = useState("");
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [area, setArea] = useState("");
   const [color, setColor] = useState("");
-  const [logo, setLogo] = useState("");
+  const [logo, setLogo] = useState<string | null>(null);
   const [level, setLevel] = useState<SkillLevel>("INTERMEDIATE");
 
   const query = useQuery({
@@ -70,7 +77,7 @@ export default function TeamDetailScreen() {
         skillLevel: level,
         area: area.trim() || undefined,
         jerseyColor: color.trim() || undefined,
-        logoUrl: logo.trim() || undefined,
+        logoUrl: logo,
       }),
     onSuccess: () => {
       setEditing(false);
@@ -83,13 +90,18 @@ export default function TeamDetailScreen() {
     mutationFn: () => inviteTeamMemberApi(id, email.trim()),
     onSuccess: (inv) => {
       setEmail("");
+      setInviteError(null);
       refresh();
       Alert.alert(
         "Đã gửi lời mời",
         `Đã gửi lời mời tới ${inv.invitedUser?.fullName ?? "người dùng"}. Họ cần đồng ý trước khi vào đội.`,
       );
     },
-    onError: (e) => Alert.alert("Không thể gửi lời mời", getApiErrorMessage(e)),
+    onError: (e) => {
+      const msg = getApiErrorMessage(e, "Không thể gửi lời mời");
+      setInviteError(msg);
+      Alert.alert("Không thể gửi lời mời", msg);
+    },
   });
 
   const cancelInvite = useMutation({
@@ -101,7 +113,16 @@ export default function TeamDetailScreen() {
 
   const remove = useMutation({
     mutationFn: (userId: string) => removeTeamMemberApi(id, userId),
-    onSuccess: refresh,
+    onSuccess: (_data, userId) => {
+      refresh();
+      if (userId === user?.id) {
+        if (router.canGoBack()) {
+          router.back();
+        } else {
+          router.replace("/teams" as never);
+        }
+      }
+    },
     onError: (e, userId) =>
       Alert.alert(
         userId === user?.id ? "Không thể rời đội" : "Không thể xóa thành viên",
@@ -132,7 +153,7 @@ export default function TeamDetailScreen() {
     setName(team.name);
     setArea(team.area ?? "");
     setColor(team.jerseyColor ?? "");
-    setLogo(team.logoUrl ?? "");
+    setLogo(team.logoUrl ?? null);
     setLevel(team.skillLevel);
     setEditing(true);
   }
@@ -183,9 +204,13 @@ export default function TeamDetailScreen() {
         keyboardShouldPersistTaps="handled"
       >
         <View style={s.hero}>
-          <View style={s.avatar}>
-            <Text style={s.avatarText}>{team.name.charAt(0).toUpperCase()}</Text>
-          </View>
+          <PresetAvatar
+            value={team.logoUrl}
+            fallbackText={team.name}
+            size={64}
+            defaultBg="#0F8A43"
+            defaultTextColor="#FFFFFF"
+          />
           <Text style={s.teamName}>{team.name}</Text>
           <Text style={s.meta}>
             {LEVELS.find((x) => x.value === team.skillLevel)?.label}
@@ -203,7 +228,13 @@ export default function TeamDetailScreen() {
             <Input label="Tên đội" value={name} set={setName} />
             <Input label="Khu vực" value={area} set={setArea} />
             <Input label="Màu áo" value={color} set={setColor} />
-            <Input label="URL logo" value={logo} set={setLogo} />
+            <Text style={s.label}>Logo đội bóng</Text>
+            <PresetAvatarPicker
+              presets={TEAM_LOGO_PRESETS}
+              selected={logo}
+              onSelect={setLogo}
+              fallbackText={name || team.name}
+            />
             <View style={s.levels}>
               {LEVELS.map((x) => (
                 <Pressable
@@ -242,7 +273,10 @@ export default function TeamDetailScreen() {
               <TextInput
                 style={[s.input, { flex: 1 }]}
                 value={email}
-                onChangeText={setEmail}
+                onChangeText={(text) => {
+                  setEmail(text);
+                  if (inviteError) setInviteError(null);
+                }}
                 autoCapitalize="none"
                 keyboardType="email-address"
                 placeholder="email@example.com"
@@ -254,7 +288,10 @@ export default function TeamDetailScreen() {
                   (invite.isPending || !email.trim()) && s.disabled,
                 ]}
                 disabled={invite.isPending || !email.trim()}
-                onPress={() => invite.mutate()}
+                onPress={() => {
+                  setInviteError(null);
+                  invite.mutate();
+                }}
               >
                 {invite.isPending ? (
                   <ActivityIndicator color="white" />
@@ -263,6 +300,7 @@ export default function TeamDetailScreen() {
                 )}
               </Pressable>
             </View>
+            {inviteError ? <Text style={s.error}>{inviteError}</Text> : null}
 
             {pendingInvites.length > 0 ? (
               <View style={s.pendingBlock}>
@@ -273,13 +311,13 @@ export default function TeamDetailScreen() {
                   <View key={inv.id}>
                     {idx > 0 ? <View style={s.divider} /> : null}
                     <View style={s.member}>
-                      <View style={s.pendingAvatar}>
-                        <Text style={s.pendingAvatarText}>
-                          {(inv.invitedUser?.fullName ?? "?")
-                            .charAt(0)
-                            .toUpperCase()}
-                        </Text>
-                      </View>
+                      <PresetAvatar
+                        value={inv.invitedUser?.avatarUrl}
+                        fallbackText={inv.invitedUser?.fullName ?? "?"}
+                        size={38}
+                        defaultBg="#FEF3C7"
+                        defaultTextColor="#B45309"
+                      />
                       <View style={s.memberBody}>
                         <Text style={s.memberName}>
                           {inv.invitedUser?.fullName ?? "Người dùng"}
@@ -307,11 +345,13 @@ export default function TeamDetailScreen() {
           {team.members.map((member, index) => (
             <View key={member.userId}>
               <View style={s.member}>
-                <View style={s.smallAvatar}>
-                  <Text style={s.smallAvatarText}>
-                    {member.user.fullName.charAt(0).toUpperCase()}
-                  </Text>
-                </View>
+                <PresetAvatar
+                  value={member.user.avatarUrl}
+                  fallbackText={member.user.fullName}
+                  size={40}
+                  defaultBg="#E6F5EC"
+                  defaultTextColor="#0F8A43"
+                />
                 <View style={s.memberBody}>
                   <Text style={s.memberName}>{member.user.fullName}</Text>
                   <Text style={s.meta}>

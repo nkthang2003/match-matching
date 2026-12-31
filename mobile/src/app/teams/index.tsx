@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { PresetAvatar } from "@/components/ui/preset-avatar";
 import {
   listMyTeamInvitationsApi,
   listMyTeamsApi,
@@ -161,11 +162,13 @@ function TeamCard({
 }) {
   return (
     <Pressable style={s.card} onPress={onPress}>
-      <View style={s.avatar}>
-        <Text style={s.avatarText}>
-          {item.name.trim().charAt(0).toUpperCase()}
-        </Text>
-      </View>
+      <PresetAvatar
+        value={item.logoUrl}
+        fallbackText={item.name}
+        size={48}
+        defaultBg="#E6F5EC"
+        defaultTextColor="#0F8A43"
+      />
       <View style={s.body}>
         <View style={s.top}>
           <Text style={s.name} numberOfLines={1}>

@@ -4,9 +4,11 @@ import { requireAuth, requireRole } from "../../middlewares/auth.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   cancelManualBookingController,
+  collectRemainingPaymentController,
   createManualBookingController,
   createOwnerComplexController,
   createPitchController,
+  getOwnerRevenueController,
   listOwnerBookingsController,
   listOwnerComplexesController,
   replacePitchLinksController,
@@ -15,6 +17,7 @@ import {
   updatePitchController,
 } from "./owner.controller";
 import {
+  collectPaymentSchema,
   createComplexSchema,
   createManualBookingSchema,
   createPitchSchema,
@@ -22,6 +25,7 @@ import {
   ownerBookingIdParamsSchema,
   ownerComplexIdParamsSchema,
   ownerPitchIdParamsSchema,
+  ownerRevenueQuerySchema,
   replacePitchLinksSchema,
   replacePricingRulesSchema,
   updateComplexSchema,
@@ -83,4 +87,14 @@ ownerRouter.post(
   "/bookings/:id/cancel",
   validate({ params: ownerBookingIdParamsSchema }),
   cancelManualBookingController,
+);
+ownerRouter.post(
+  "/bookings/:id/collect-payment",
+  validate({ params: ownerBookingIdParamsSchema, body: collectPaymentSchema }),
+  collectRemainingPaymentController,
+);
+ownerRouter.get(
+  "/revenue",
+  validate({ query: ownerRevenueQuerySchema }),
+  getOwnerRevenueController,
 );

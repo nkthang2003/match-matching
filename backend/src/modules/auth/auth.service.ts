@@ -240,6 +240,9 @@ export async function updateProfile(
             ? { fullName: input.fullName }
             : {}),
           ...(input.phone !== undefined ? { phone: input.phone } : {}),
+          ...(input.avatarUrl !== undefined
+            ? { avatarUrl: input.avatarUrl }
+            : {}),
         },
       });
 

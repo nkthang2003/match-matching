@@ -12,6 +12,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  PresetAvatar,
+  PresetAvatarPicker,
+  USER_AVATAR_PRESETS,
+} from "@/components/ui/preset-avatar";
 import { updateProfileApi } from "@/features/auth/auth.api";
 import { getApiErrorMessage } from "@/services/api";
 import { useAuthStore } from "@/store/auth.store";
@@ -40,6 +45,9 @@ export default function ProfileEditScreen() {
     user?.role === "ADMIN" ? "Quản trị viên" : isOwner ? "Chủ cụm sân" : "Cầu thủ";
   const [fullName, setFullName] = useState(user?.fullName ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(
+    user?.avatarUrl ?? null,
+  );
   const [skillLevel, setSkillLevel] = useState<SkillLevel>(
     (user?.playerProfile?.skillLevel as SkillLevel | undefined) ??
       "INTERMEDIATE",
@@ -88,10 +96,12 @@ export default function ProfileEditScreen() {
         ? {
             fullName: normalizedName,
             phone: phone.trim() || null,
+            avatarUrl,
           }
         : {
             fullName: normalizedName,
             phone: phone.trim() || null,
+            avatarUrl,
             skillLevel,
             preferredPositions,
           },
@@ -110,6 +120,28 @@ export default function ProfileEditScreen() {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={styles.card}>
+          <View style={styles.avatarPreviewRow}>
+            <PresetAvatar
+              value={avatarUrl}
+              fallbackText={fullName || user?.fullName || "U"}
+              size={58}
+            />
+            <View style={styles.avatarPreviewInfo}>
+              <Text style={styles.infoTitle}>Ảnh đại diện</Text>
+              <Text style={styles.hint}>
+                Chọn một biểu tượng có sẵn làm avatar cá nhân.
+              </Text>
+            </View>
+          </View>
+          <PresetAvatarPicker
+            presets={USER_AVATAR_PRESETS}
+            selected={avatarUrl}
+            onSelect={setAvatarUrl}
+            fallbackText={fullName || user?.fullName || "U"}
+          />
+        </View>
+
         <View style={styles.card}>
           <FieldLabel label="Họ và tên" />
           <TextInput
@@ -296,4 +328,14 @@ const styles = StyleSheet.create({
   },
   submitText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
   disabled: { opacity: 0.6 },
+  avatarPreviewRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginBottom: 4,
+  },
+  avatarPreviewInfo: {
+    flex: 1,
+    gap: 2,
+  },
 });

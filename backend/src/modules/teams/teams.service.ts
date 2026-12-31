@@ -1,8 +1,13 @@
 import {
   createNotificationInTx,
+  createNotificationsInTx,
   emitNotification,
+  emitNotifications,
 } from "../notifications/notifications.emitter";
 import {
+  MatchStatus,
+  PickupApplicationStatus,
+  PickupPostStatus,
   Prisma,
   TeamInvitationStatus,
   TeamRole,
@@ -20,6 +25,125 @@ import type {
 
 export const MAX_TEAMS_PER_USER = 5;
 
+async function cancelTeamMatchPickupApps(
+  tx: Prisma.TransactionClient,
+  params: {
+    teamId: string;
+    teamName: string;
+    userId: string;
+    playerName: string;
+  },
+) {
+  const apps = await tx.pickupApplication.findMany({
+    where: {
+      userId: params.userId,
+      status: {
+        in: [
+          PickupApplicationStatus.PENDING,
+          PickupApplicationStatus.WAITLISTED,
+          PickupApplicationStatus.APPROVED,
+        ],
+      },
+      pickupPost: {
+        match: {
+          status: {
+            in: [
+              MatchStatus.LOOKING_FOR_OPPONENT,
+              MatchStatus.SCHEDULED,
+              MatchStatus.IN_PROGRESS,
+            ],
+          },
+          OR: [
+            { hostTeamId: params.teamId },
+            { opponentTeamId: params.teamId },
+          ],
+        },
+      },
+    },
+    select: {
+      id: true,
+      status: true,
+      pickupPostId: true,
+      pickupPost: {
+        select: {
+          id: true,
+          matchId: true,
+          match: { select: { creatorId: true } },
+        },
+      },
+    },
+  });
+
+  if (apps.length === 0) return [];
+
+  const notificationInputs: Prisma.NotificationCreateManyInput[] = [];
+  for (const app of apps) {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "pickup_posts" WHERE id = ${app.pickupPostId}::uuid FOR UPDATE
+    `;
+    const post = await tx.pickupPost.findUnique({
+      where: { id: app.pickupPostId },
+      select: { id: true, approvedCount: true, totalNeeded: true, status: true },
+    });
+
+    await tx.pickupApplication.update({
+      where: { id: app.id },
+      data: { status: PickupApplicationStatus.CANCELLED },
+    });
+
+    const wasApproved = app.status === PickupApplicationStatus.APPROVED;
+    if (wasApproved && post) {
+      const nextApprovedCount = Math.max(0, post.approvedCount - 1);
+      const nextStatus =
+        post.status === PickupPostStatus.FULL &&
+        nextApprovedCount < post.totalNeeded
+          ? PickupPostStatus.OPEN
+          : post.status;
+      if (
+        nextApprovedCount !== post.approvedCount ||
+        nextStatus !== post.status
+      ) {
+        await tx.pickupPost.update({
+          where: { id: post.id },
+          data: { approvedCount: nextApprovedCount, status: nextStatus },
+        });
+      }
+    }
+
+    notificationInputs.push({
+      userId: params.userId,
+      type: "PICKUP_AUTO_CANCELLED_JOINED_TEAM",
+      title: "Đã tự hủy đơn vãng lai",
+      body: `Bạn đã gia nhập đội ${params.teamName} nên đơn đăng ký đá vãng lai ở trận của đội đã được tự động hủy.`,
+      data: {
+        pickupPostId: app.pickupPostId,
+        applicationId: app.id,
+        matchId: app.pickupPost.matchId,
+      },
+    });
+
+    if (app.pickupPost.match.creatorId !== params.userId) {
+      notificationInputs.push({
+        userId: app.pickupPost.match.creatorId,
+        type: "PICKUP_SLOT_FREED_JOINED_TEAM",
+        title: wasApproved
+          ? "Đã giải phóng 1 slot vãng lai"
+          : "Ứng viên vãng lai đã gia nhập đội",
+        body: wasApproved
+          ? `${params.playerName} đã gia nhập đội ${params.teamName} nên hệ thống tự động hủy đơn vãng lai và trả lại 1 slot trống.`
+          : `${params.playerName} đã gia nhập đội ${params.teamName} nên đơn vãng lai đang chờ đã tự động hủy.`,
+        data: {
+          pickupPostId: app.pickupPostId,
+          applicationId: app.id,
+          matchId: app.pickupPost.matchId,
+        },
+      });
+    }
+  }
+
+  return createNotificationsInTx(tx, notificationInputs);
+}
+
 async function assertUnderTeamLimit(
   tx: Prisma.TransactionClient | typeof prisma,
   userId: string,
@@ -31,7 +155,7 @@ async function assertUnderTeamLimit(
       409,
       subject === "SELF"
         ? `Bạn đã tham gia tối đa ${MAX_TEAMS_PER_USER} đội bóng. Hãy rời một đội trước khi tham gia hoặc tạo đội mới.`
-        : `Người dùng này đã tham gia tối đa ${MAX_TEAMS_PER_USER} đội bóng.`,
+        : `Cầu thủ này đã tham gia tối đa ${MAX_TEAMS_PER_USER} đội bóng nên không thể mời thêm.`,
       "MAX_TEAMS_LIMIT_REACHED",
     );
   }
@@ -45,6 +169,7 @@ interface Requester {
 const publicUserSelect = {
   id: true,
   fullName: true,
+  avatarUrl: true,
   playerProfile: {
     select: {
       preferredPositions: true,
@@ -292,10 +417,17 @@ export async function addTeamMember(
         data: { teamId: team.id },
     });
 
-    return { member, notification };
+    const pickupNotifications = await cancelTeamMatchPickupApps(tx, {
+      teamId: team.id,
+      teamName: team.name,
+      userId: targetUser.id,
+      playerName: member.user.fullName,
+    });
+
+    return { member, notifications: [notification, ...pickupNotifications] };
   });
 
-  emitNotification(result.notification);
+  emitNotifications(result.notifications);
   return result.member;
 }
 
@@ -378,10 +510,21 @@ export async function inviteTeamMember(
     where: input.userId
       ? { id: input.userId }
       : { email: { equals: input.email!, mode: "insensitive" } },
-    select: { id: true, fullName: true, email: true, status: true },
+    select: { id: true, fullName: true, email: true, role: true, status: true },
   });
   if (!targetUser) {
-    throw new AppError(404, "Không tìm thấy người dùng", "USER_NOT_FOUND");
+    throw new AppError(
+      404,
+      "Không tìm thấy cầu thủ với email này trong hệ thống.",
+      "USER_NOT_FOUND",
+    );
+  }
+  if (targetUser.role !== UserRole.USER) {
+    throw new AppError(
+      400,
+      "Email này không phải tài khoản cầu thủ nên không thể mời vào đội.",
+      "NOT_PLAYER_ACCOUNT",
+    );
   }
   if (targetUser.status !== UserStatus.ACTIVE) {
     throw new AppError(
@@ -444,6 +587,7 @@ export async function inviteTeamMember(
           select: {
             id: true,
             name: true,
+            logoUrl: true,
             skillLevel: true,
             area: true,
             jerseyColor: true,
@@ -615,10 +759,24 @@ export async function respondTeamInvitation(
       data: { teamId: invitation.team.id, invitationId: invitation.id },
     });
 
-    return { invitation: updated, notification };
+    const pickupNotifications = await cancelTeamMatchPickupApps(tx, {
+      teamId: invitation.team.id,
+      teamName: invitation.team.name,
+      userId: requester.id,
+      playerName: invitation.invitedUser.fullName,
+    });
+
+    return {
+      invitation: updated,
+      notification,
+      pickupNotifications,
+    };
   });
 
-  emitNotification(result.notification);
+  emitNotifications([
+    result.notification,
+    ...(result.pickupNotifications ?? []),
+  ]);
   return result.invitation;
 }
 

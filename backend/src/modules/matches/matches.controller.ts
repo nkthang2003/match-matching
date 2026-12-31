@@ -17,9 +17,9 @@ export async function createMatchController(req: Request, res: Response) {
   res.status(201).json({ match });
 }
 
-export async function listMatchesController(_req: Request, res: Response) {
+export async function listMatchesController(req: Request, res: Response) {
   const query = res.locals.validated.query as ListMatchesQuery;
-  const result = await matchesService.listMatches(query);
+  const result = await matchesService.listMatches(query, req.user?.id);
   res.status(200).json(result);
 }
 

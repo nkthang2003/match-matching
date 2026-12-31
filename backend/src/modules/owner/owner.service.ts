@@ -4,7 +4,10 @@ import {
   BookingSlotStatus,
   BookingSource,
   BookingStatus,
+  PaymentProvider,
+  PaymentStatus,
   Prisma,
+  RefundStatus,
   UserRole,
 } from "@prisma/client";
 import { prisma } from "../../config/db";
@@ -12,8 +15,10 @@ import { AppError } from "../../utils/app-error";
 import { resolveGoogleMapsCoords } from "../../utils/google-maps";
 import {
   calculatePriceForRange,
+  getVnDayOfWeek,
   getVnMinutesOfDay,
   parseTimeToMinutes,
+  toVnDateString,
   vnDateTimeFromMinutes,
 } from "../../utils/vn-time";
 import {
@@ -23,11 +28,17 @@ import {
   isSlotConflictError,
   releaseExpiredHolds,
 } from "../bookings/bookings.service";
+import {
+  createNotificationInTx,
+  emitNotification,
+} from "../notifications/notifications.emitter";
 import type {
+  CollectPaymentInput,
   CreateComplexInput,
   CreateManualBookingInput,
   CreatePitchInput,
   ListOwnerBookingsQuery,
+  OwnerRevenueQuery,
   ReplacePitchLinksInput,
   ReplacePricingRulesInput,
   UpdateComplexInput,
@@ -495,6 +506,7 @@ export async function listOwnerBookings(
           },
           orderBy: { isLinkedBlock: "asc" },
         },
+        payments: { orderBy: { createdAt: "desc" } },
       },
     }),
     prisma.booking.count({ where }),
@@ -776,4 +788,525 @@ export async function cancelManualBooking(
 
     return updated;
   });
+}
+
+const COLLECT_METHOD_LABEL: Record<string, string> = {
+  CASH: "tiền mặt",
+  OTHER: "hình thức khác",
+};
+
+export async function collectRemainingPayment(
+  bookingId: string,
+  requester: Requester,
+  input: CollectPaymentInput,
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE`;
+
+    const booking = await tx.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        pitch: {
+          include: {
+            complex: { select: { id: true, ownerId: true, name: true } },
+          },
+        },
+        payments: {
+          where: { status: PaymentStatus.SUCCEEDED },
+          select: { amount: true },
+        },
+      },
+    });
+
+    if (!booking) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+    if (
+      requester.role !== UserRole.ADMIN &&
+      booking.pitch.complex.ownerId !== requester.id
+    ) {
+      throw new AppError(
+        403,
+        "Bạn không có quyền thu tiền cho đơn đặt sân này",
+        "FORBIDDEN",
+      );
+    }
+    if (booking.source === BookingSource.OWNER_BLOCK) {
+      throw new AppError(
+        400,
+        "Không thể thu tiền cho khung giờ khóa sân thủ công",
+        "CANNOT_COLLECT_OWNER_BLOCK",
+      );
+    }
+    if (
+      booking.status !== BookingStatus.CONFIRMED &&
+      booking.status !== BookingStatus.CHECKED_IN &&
+      booking.status !== BookingStatus.COMPLETED
+    ) {
+      throw new AppError(
+        400,
+        `Không thể thu phần còn lại khi đơn ở trạng thái ${booking.status}`,
+        "INVALID_BOOKING_STATUS",
+      );
+    }
+
+    const currentPaid = booking.payments.reduce((sum, p) => sum + p.amount, 0);
+    const remainingBefore = Math.max(0, booking.totalAmount - currentPaid);
+
+    if (remainingBefore <= 0) {
+      throw new AppError(
+        409,
+        "Đơn đặt sân này đã được thu đủ tiền",
+        "ALREADY_PAID_IN_FULL",
+      );
+    }
+    if (input.amount !== undefined && input.amount !== remainingBefore) {
+      throw new AppError(
+        400,
+        `Phải thu đủ toàn bộ số tiền còn lại (${remainingBefore.toLocaleString("vi-VN")}đ) trong một lần`,
+        "MUST_COLLECT_FULL_REMAINING",
+      );
+    }
+
+    const collectAmount = remainingBefore;
+    const prefix = input.method === PaymentProvider.CASH ? "CASH" : "OTHER";
+    const payment = await tx.payment.create({
+      data: {
+        bookingId: booking.id,
+        amount: collectAmount,
+        provider: input.method,
+        providerTxnId: `${prefix}-${crypto.randomBytes(5).toString("hex").toUpperCase()}`,
+        status: PaymentStatus.SUCCEEDED,
+        paidAt: new Date(),
+        rawPayload: {
+          phase: "REMAINING_AT_PITCH",
+          collectedBy: requester.id,
+          ...(input.note ? { note: input.note } : {}),
+        },
+      },
+    });
+
+    const paidAmount = currentPaid + collectAmount;
+    const remainingAmount = Math.max(0, booking.totalAmount - paidAmount);
+
+    let notification: Awaited<ReturnType<typeof createNotificationInTx>> | null =
+      null;
+    if (booking.source === BookingSource.ONLINE) {
+      const formattedAmount = collectAmount.toLocaleString("vi-VN");
+      const methodText = COLLECT_METHOD_LABEL[input.method] ?? input.method;
+      notification = await createNotificationInTx(tx, {
+        userId: booking.userId,
+        type: "BOOKING_PAYMENT_COLLECTED",
+        title: "Đã xác nhận thanh toán đủ",
+        body: `Chủ sân ${booking.pitch.complex.name} đã xác nhận thu đủ ${formattedAmount}đ (${methodText}) cho đơn ${booking.bookingCode}.`,
+        data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+      });
+    }
+
+    const updatedBooking = await tx.booking.findUniqueOrThrow({
+      where: { id: booking.id },
+      include: {
+        user: { select: { id: true, fullName: true, phone: true } },
+        pitch: {
+          include: {
+            complex: { select: { id: true, name: true } },
+          },
+        },
+        slots: {
+          include: {
+            pitch: { select: { id: true, name: true, pitchType: true } },
+          },
+          orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
+        },
+        payments: { orderBy: { createdAt: "desc" } },
+      },
+    });
+
+    return {
+      booking: updatedBooking,
+      payment,
+      paidAmount,
+      remainingAmount,
+      notification,
+    };
+  });
+
+  if (result.notification) {
+    emitNotification(result.notification);
+  }
+
+  return {
+    booking: result.booking,
+    payment: result.payment,
+    paidAmount: result.paidAmount,
+    remainingAmount: result.remainingAmount,
+  };
+}
+
+function addDaysVnDateStr(dateStr: string, delta: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+function isPeakSlot(dayOfWeek: number, minuteOfDay: number): boolean {
+  // Giờ vàng: cả ngày T7/CN hoặc T2-T6 từ 17:00 đến 22:00
+  if (dayOfWeek === 0 || dayOfWeek === 6) return true;
+  return minuteOfDay >= 17 * 60 && minuteOfDay < 22 * 60;
+}
+
+const SHORT_WEEKDAY: Record<number, string> = {
+  0: "CN",
+  1: "T2",
+  2: "T3",
+  3: "T4",
+  4: "T5",
+  5: "T6",
+  6: "T7",
+};
+
+export async function getOwnerRevenueReport(
+  requester: Requester,
+  query: OwnerRevenueQuery,
+) {
+  await releaseExpiredHolds();
+
+  if (query.complexId) {
+    await assertComplexOwnership(query.complexId, requester);
+  }
+
+  const todayStr = toVnDateString(new Date());
+  let startDateStr: string;
+  const endDateStr = todayStr;
+
+  if (query.period === "day") {
+    startDateStr = todayStr;
+  } else if (query.period === "week") {
+    startDateStr = addDaysVnDateStr(todayStr, -6);
+  } else {
+    startDateStr = `${todayStr.slice(0, 7)}-01`;
+  }
+
+  // Biểu đồ: khi chọn "day" vẫn vẽ 7 ngày gần nhất để chủ sân so sánh xu hướng
+  const chartStartDateStr =
+    query.period === "day" ? addDaysVnDateStr(todayStr, -6) : startDateStr;
+
+  const rangeStart = vnDateTimeFromMinutes(startDateStr, 0);
+  const rangeEnd = vnDateTimeFromMinutes(endDateStr, 1440);
+  const chartStart = vnDateTimeFromMinutes(chartStartDateStr, 0);
+
+  const complexWhere: Prisma.PitchComplexWhereInput = {
+    ...(query.complexId ? { id: query.complexId } : {}),
+    ...(requester.role === UserRole.ADMIN ? {} : { ownerId: requester.id }),
+  };
+
+  const [complexes, bookingsInChart] = await Promise.all([
+    prisma.pitchComplex.findMany({
+      where: complexWhere,
+      include: {
+        pitches: {
+          where: { isActive: true },
+          select: { id: true, name: true, pitchType: true },
+        },
+      },
+    }),
+    prisma.booking.findMany({
+      where: {
+        source: { not: BookingSource.OWNER_BLOCK },
+        pitch: { complex: complexWhere },
+        startAt: { gte: chartStart, lt: rangeEnd },
+      },
+      include: {
+        pitch: {
+          select: {
+            id: true,
+            name: true,
+            pitchType: true,
+            complex: { select: { id: true, name: true } },
+          },
+        },
+        slots: {
+          where: {
+            isLinkedBlock: false,
+            status: {
+              in: [
+                BookingSlotStatus.CONFIRMED,
+                BookingSlotStatus.CHECKED_IN,
+              ],
+            },
+          },
+          select: { startAt: true, endAt: true },
+        },
+        payments: {
+          where: { status: PaymentStatus.SUCCEEDED },
+          select: { amount: true, provider: true, paidAt: true },
+        },
+      },
+    }),
+  ]);
+
+  const validStatuses = new Set<BookingStatus>([
+    BookingStatus.CONFIRMED,
+    BookingStatus.CHECKED_IN,
+    BookingStatus.COMPLETED,
+  ]);
+
+  const rangeBookings = bookingsInChart.filter(
+    (b) => b.startAt >= rangeStart && b.startAt < rangeEnd,
+  );
+
+  let collectedRevenue = 0;
+  let grossBookingValue = 0;
+  let outstandingAmount = 0;
+  let totalBookings = 0;
+  let cancelledBookings = 0;
+  let refundPendingAmount = 0;
+
+  const paymentMethodMap = new Map<string, number>();
+  const pitchStatsMap = new Map<
+    string,
+    {
+      pitchId: string;
+      pitchName: string;
+      complexName: string;
+      pitchType: number;
+      bookingCount: number;
+      bookedMinutes: number;
+      revenue: number;
+    }
+  >();
+
+  let peakBookedSlots = 0;
+  let normalBookedSlots = 0;
+
+  for (const b of rangeBookings) {
+    if (b.status === BookingStatus.CANCELLED) {
+      cancelledBookings += 1;
+      if (b.refundStatus === RefundStatus.PENDING) {
+        refundPendingAmount += b.refundAmount;
+      }
+      continue;
+    }
+    if (!validStatuses.has(b.status)) continue;
+
+    totalBookings += 1;
+    grossBookingValue += b.totalAmount;
+
+    const paid = b.payments.reduce((sum, p) => sum + p.amount, 0);
+    collectedRevenue += paid;
+    outstandingAmount += Math.max(0, b.totalAmount - paid);
+
+    for (const p of b.payments) {
+      paymentMethodMap.set(
+        p.provider,
+        (paymentMethodMap.get(p.provider) ?? 0) + p.amount,
+      );
+    }
+
+    const durationMin = Math.max(
+      0,
+      Math.round((b.endAt.getTime() - b.startAt.getTime()) / 60000),
+    );
+    const existing = pitchStatsMap.get(b.pitch.id) ?? {
+      pitchId: b.pitch.id,
+      pitchName: b.pitch.name,
+      complexName: b.pitch.complex.name,
+      pitchType: b.pitch.pitchType,
+      bookingCount: 0,
+      bookedMinutes: 0,
+      revenue: 0,
+    };
+    existing.bookingCount += 1;
+    existing.bookedMinutes += durationMin;
+    existing.revenue += b.totalAmount;
+    pitchStatsMap.set(b.pitch.id, existing);
+
+    // Đếm slot 30 phút rơi vào giờ vàng vs giờ thường
+    const slotCount = Math.max(1, Math.round(durationMin / 30));
+    const dayOfWeek = getVnDayOfWeek(toVnDateString(b.startAt));
+    const startMin = getVnMinutesOfDay(b.startAt);
+    for (let i = 0; i < slotCount; i += 1) {
+      if (isPeakSlot(dayOfWeek, startMin + i * 30)) {
+        peakBookedSlots += 1;
+      } else {
+        normalBookedSlots += 1;
+      }
+    }
+  }
+
+  // Tính tổng năng lực slot 30 phút trong kỳ cho các sân đang hoạt động
+  const periodDays: string[] = [];
+  let cursor = startDateStr;
+  while (cursor <= endDateStr) {
+    periodDays.push(cursor);
+    cursor = addDaysVnDateStr(cursor, 1);
+  }
+
+  let peakCapacitySlots = 0;
+  let normalCapacitySlots = 0;
+  for (const complex of complexes) {
+    const pitchCount = complex.pitches.length;
+    if (pitchCount === 0) continue;
+    const openMin = parseTimeToMinutes(complex.openTime);
+    const closeMin = parseTimeToMinutes(complex.closeTime);
+    for (const dayStr of periodDays) {
+      const dow = getVnDayOfWeek(dayStr);
+      for (let m = openMin; m + 30 <= closeMin; m += 30) {
+        if (isPeakSlot(dow, m)) {
+          peakCapacitySlots += pitchCount;
+        } else {
+          normalCapacitySlots += pitchCount;
+        }
+      }
+    }
+  }
+
+  const pct = (booked: number, cap: number) =>
+    cap > 0 ? Math.min(100, Math.round((booked / cap) * 1000) / 10) : 0;
+
+  // Chuỗi biểu đồ doanh thu
+  const series: Array<{
+    key: string;
+    label: string;
+    subLabel: string;
+    collectedRevenue: number;
+    grossRevenue: number;
+    bookingCount: number;
+  }> = [];
+
+  if (query.period === "month") {
+    const dayMap = new Map<
+      string,
+      { collected: number; gross: number; count: number }
+    >();
+    for (const b of rangeBookings) {
+      if (!validStatuses.has(b.status)) continue;
+      const dStr = toVnDateString(b.startAt);
+      const curr = dayMap.get(dStr) ?? { collected: 0, gross: 0, count: 0 };
+      curr.collected += b.payments.reduce((sum, p) => sum + p.amount, 0);
+      curr.gross += b.totalAmount;
+      curr.count += 1;
+      dayMap.set(dStr, curr);
+    }
+
+    const totalDays = periodDays.length;
+    for (let i = 0; i < totalDays; i += 7) {
+      const chunk = periodDays.slice(i, Math.min(i + 7, totalDays));
+      let collected = 0;
+      let gross = 0;
+      let count = 0;
+      for (const d of chunk) {
+        const entry = dayMap.get(d);
+        if (entry) {
+          collected += entry.collected;
+          gross += entry.gross;
+          count += entry.count;
+        }
+      }
+      const firstDay = chunk[0].slice(8, 10);
+      const lastDay = chunk[chunk.length - 1].slice(8, 10);
+      series.push({
+        key: chunk[0],
+        label: `T${Math.floor(i / 7) + 1}`,
+        subLabel: `${firstDay}–${lastDay}`,
+        collectedRevenue: collected,
+        grossRevenue: gross,
+        bookingCount: count,
+      });
+    }
+  } else {
+    let dayCursor = chartStartDateStr;
+    const dayBuckets = new Map<
+      string,
+      { collected: number; gross: number; count: number }
+    >();
+    while (dayCursor <= endDateStr) {
+      dayBuckets.set(dayCursor, { collected: 0, gross: 0, count: 0 });
+      dayCursor = addDaysVnDateStr(dayCursor, 1);
+    }
+    for (const b of bookingsInChart) {
+      if (!validStatuses.has(b.status)) continue;
+      const dStr = toVnDateString(b.startAt);
+      const bucket = dayBuckets.get(dStr);
+      if (!bucket) continue;
+      bucket.collected += b.payments.reduce((sum, p) => sum + p.amount, 0);
+      bucket.gross += b.totalAmount;
+      bucket.count += 1;
+    }
+    for (const [dStr, bucket] of dayBuckets.entries()) {
+      const dow = getVnDayOfWeek(dStr);
+      series.push({
+        key: dStr,
+        label: SHORT_WEEKDAY[dow] ?? dStr.slice(8, 10),
+        subLabel: `${dStr.slice(8, 10)}/${dStr.slice(5, 7)}`,
+        collectedRevenue: bucket.collected,
+        grossRevenue: bucket.gross,
+        bookingCount: bucket.count,
+      });
+    }
+  }
+
+  const totalTopRevenue = Array.from(pitchStatsMap.values()).reduce(
+    (sum, p) => sum + p.revenue,
+    0,
+  );
+  const topPitches = Array.from(pitchStatsMap.values())
+    .sort((a, b) =>
+      b.bookingCount !== a.bookingCount
+        ? b.bookingCount - a.bookingCount
+        : b.revenue - a.revenue,
+    )
+    .slice(0, 5)
+    .map((p) => ({
+      pitchId: p.pitchId,
+      pitchName: p.pitchName,
+      complexName: p.complexName,
+      pitchType: p.pitchType,
+      bookingCount: p.bookingCount,
+      bookedHours: Math.round((p.bookedMinutes / 60) * 10) / 10,
+      revenue: p.revenue,
+      sharePercent:
+        totalTopRevenue > 0
+          ? Math.round((p.revenue / totalTopRevenue) * 1000) / 10
+          : 0,
+    }));
+
+  const paymentBreakdown = Array.from(paymentMethodMap.entries())
+    .map(([provider, amount]) => ({
+      provider,
+      amount,
+      percent:
+        collectedRevenue > 0
+          ? Math.round((amount / collectedRevenue) * 1000) / 10
+          : 0,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  return {
+    period: query.period,
+    range: { startDate: startDateStr, endDate: endDateStr },
+    summary: {
+      collectedRevenue,
+      grossBookingValue,
+      outstandingAmount,
+      totalBookings,
+      cancelledBookings,
+      refundPendingAmount,
+    },
+    occupancy: {
+      peakRate: pct(peakBookedSlots, peakCapacitySlots),
+      peakBookedSlots,
+      peakCapacitySlots,
+      normalRate: pct(normalBookedSlots, normalCapacitySlots),
+      normalBookedSlots,
+      normalCapacitySlots,
+      overallRate: pct(
+        peakBookedSlots + normalBookedSlots,
+        peakCapacitySlots + normalCapacitySlots,
+      ),
+    },
+    paymentBreakdown,
+    series,
+    topPitches,
+  };
 }

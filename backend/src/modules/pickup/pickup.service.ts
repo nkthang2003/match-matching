@@ -5,6 +5,8 @@ import {
   emitNotifications,
 } from "../notifications/notifications.emitter";
 import {
+  MatchMode,
+  MatchRequestStatus,
   MatchStatus,
   PickupApplicationStatus,
   PickupPostStatus,
@@ -29,9 +31,145 @@ interface Requester {
 
 const NO_SHOW_PENALTY = 15;
 
+async function findApprovedOverlappingPickup(
+  tx: Prisma.TransactionClient,
+  params: {
+    userId: string;
+    excludePostId: string;
+    startAt: Date;
+    endAt: Date;
+  },
+) {
+  return tx.pickupApplication.findFirst({
+    where: {
+      userId: params.userId,
+      pickupPostId: { not: params.excludePostId },
+      status: PickupApplicationStatus.APPROVED,
+      pickupPost: {
+        match: {
+          status: {
+            notIn: [MatchStatus.CANCELLED, MatchStatus.COMPLETED],
+          },
+          booking: {
+            startAt: { lt: params.endAt },
+            endAt: { gt: params.startAt },
+          },
+        },
+      },
+    },
+    select: {
+      id: true,
+      pickupPostId: true,
+      pickupPost: {
+        select: {
+          match: {
+            select: {
+              hostTeam: { select: { name: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+async function cancelOverlappingPickupApplications(
+  tx: Prisma.TransactionClient,
+  params: {
+    userId: string;
+    approvedPostId: string;
+    startAt: Date;
+    endAt: Date;
+  },
+) {
+  const overlapping = await tx.pickupApplication.findMany({
+    where: {
+      userId: params.userId,
+      pickupPostId: { not: params.approvedPostId },
+      status: {
+        in: [
+          PickupApplicationStatus.PENDING,
+          PickupApplicationStatus.WAITLISTED,
+        ],
+      },
+      pickupPost: {
+        match: {
+          status: {
+            notIn: [MatchStatus.CANCELLED, MatchStatus.COMPLETED],
+          },
+          booking: {
+            startAt: { lt: params.endAt },
+            endAt: { gt: params.startAt },
+          },
+        },
+      },
+    },
+    select: {
+      id: true,
+      pickupPostId: true,
+      pickupPost: {
+        select: {
+          matchId: true,
+          match: {
+            select: {
+              creatorId: true,
+              hostTeam: { select: { name: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (overlapping.length === 0) return [];
+
+  await tx.pickupApplication.updateMany({
+    where: { id: { in: overlapping.map((o) => o.id) } },
+    data: { status: PickupApplicationStatus.CANCELLED },
+  });
+
+  const user = await tx.user.findUnique({
+    where: { id: params.userId },
+    select: { fullName: true },
+  });
+  const playerName = user?.fullName ?? "Một ứng viên";
+
+  const notificationInputs: Prisma.NotificationCreateManyInput[] = [];
+  for (const item of overlapping) {
+    const teamName = item.pickupPost.match.hostTeam?.name ?? "đội khác";
+    notificationInputs.push({
+      userId: params.userId,
+      type: "PICKUP_AUTO_CANCELLED_CONFLICT",
+      title: "Đã tự hủy đơn vãng lai trùng giờ",
+      body: `Đơn đăng ký đá vãng lai cho ${teamName} đã được tự động hủy vì bạn đã được duyệt một trận khác trùng giờ.`,
+      data: {
+        pickupPostId: item.pickupPostId,
+        applicationId: item.id,
+        matchId: item.pickupPost.matchId,
+      },
+    });
+    if (item.pickupPost.match.creatorId !== params.userId) {
+      notificationInputs.push({
+        userId: item.pickupPost.match.creatorId,
+        type: "PICKUP_APPLICATION_WITHDRAWN_CONFLICT",
+        title: "Ứng viên vãng lai đã tự hủy đơn",
+        body: `${playerName} đã được duyệt một trận khác trùng giờ nên hệ thống tự động hủy đơn chờ.`,
+        data: {
+          pickupPostId: item.pickupPostId,
+          applicationId: item.id,
+          matchId: item.pickupPost.matchId,
+        },
+      });
+    }
+  }
+
+  return createNotificationsInTx(tx, notificationInputs);
+}
+
 const publicUserSelect = {
   id: true,
   fullName: true,
+  avatarUrl: true,
   playerProfile: {
     select: {
       preferredPositions: true,
@@ -163,6 +301,39 @@ export async function createPickupPost(
 }
 
 export async function listPickupPosts(query: ListPickupPostsQuery) {
+  const now = new Date();
+  const hidePast = query.status !== PickupPostStatus.CLOSED;
+
+  const bookingWhere: Prisma.BookingWhereInput = {
+    ...(query.district
+      ? {
+          pitch: {
+            complex: {
+              district: {
+                contains: query.district,
+                mode: "insensitive",
+              },
+            },
+          },
+        }
+      : {}),
+    ...(query.date
+      ? {
+          startAt: { lt: vnDateTimeFromMinutes(query.date, 1440) },
+          endAt: hidePast
+            ? {
+                gt:
+                  vnDateTimeFromMinutes(query.date, 0) > now
+                    ? vnDateTimeFromMinutes(query.date, 0)
+                    : now,
+              }
+            : { gt: vnDateTimeFromMinutes(query.date, 0) },
+        }
+      : hidePast
+        ? { endAt: { gt: now } }
+        : {}),
+  };
+
   const matchWhere: Prisma.MatchWhereInput = {
     status: {
       in: [
@@ -172,30 +343,7 @@ export async function listPickupPosts(query: ListPickupPostsQuery) {
       ],
     },
     ...(query.skillLevel ? { skillLevel: query.skillLevel } : {}),
-    ...(query.district || query.date
-      ? {
-          booking: {
-            ...(query.district
-              ? {
-                  pitch: {
-                    complex: {
-                      district: {
-                        contains: query.district,
-                        mode: "insensitive",
-                      },
-                    },
-                  },
-                }
-              : {}),
-            ...(query.date
-              ? {
-                  startAt: { lt: vnDateTimeFromMinutes(query.date, 1440) },
-                  endAt: { gt: vnDateTimeFromMinutes(query.date, 0) },
-                }
-              : {}),
-          },
-        }
-      : {}),
+    ...(Object.keys(bookingWhere).length > 0 ? { booking: bookingWhere } : {}),
   };
 
   const where: Prisma.PickupPostWhereInput = {
@@ -379,7 +527,14 @@ export async function applyToPickupPost(
             creatorId: true,
             hostTeamId: true,
             opponentTeamId: true,
+            mode: true,
             status: true,
+            booking: {
+              select: {
+                startAt: true,
+                endAt: true,
+              },
+            },
           },
         },
       },
@@ -426,6 +581,46 @@ export async function applyToPickupPost(
         "Bạn đã là thành viên của đội tham gia kèo nên không cần đăng ký vãng lai",
         "TEAM_MEMBER_CANNOT_APPLY",
       );
+    }
+
+    if (post.match.mode === MatchMode.VERSUS_TEAM) {
+      const activeTeamRequest = await tx.matchRequest.findFirst({
+        where: {
+          matchId: post.match.id,
+          status: {
+            in: [MatchRequestStatus.PENDING, MatchRequestStatus.ACCEPTED],
+          },
+          team: {
+            OR: [{ captainId: userId }, { members: { some: { userId } } }],
+          },
+        },
+        select: { id: true, team: { select: { name: true } } },
+      });
+      if (activeTeamRequest) {
+        throw new AppError(
+          409,
+          `Đội ${activeTeamRequest.team.name} của bạn đang gửi lời mời hoặc đã được chốt cáp kèo trận này nên không thể đăng ký đá vãng lai`,
+          "TEAM_HAS_ACTIVE_MATCH_REQUEST",
+        );
+      }
+    }
+
+    if (post.match.booking) {
+      const conflictApproved = await findApprovedOverlappingPickup(tx, {
+        userId,
+        excludePostId: post.id,
+        startAt: post.match.booking.startAt,
+        endAt: post.match.booking.endAt,
+      });
+      if (conflictApproved) {
+        const conflictTeam =
+          conflictApproved.pickupPost.match.hostTeam?.name ?? "đội khác";
+        throw new AppError(
+          409,
+          `Bạn đã được duyệt đá vãng lai cho ${conflictTeam} vào khung giờ trùng nên không thể đăng ký thêm`,
+          "PICKUP_TIME_CONFLICT",
+        );
+      }
     }
 
     const existing = await tx.pickupApplication.findUnique({
@@ -566,6 +761,16 @@ export async function applyToPickupPost(
       notifications,
     );
 
+    const conflictNotifications =
+      nextAppStatus === PickupApplicationStatus.APPROVED && post.match.booking
+        ? await cancelOverlappingPickupApplications(tx, {
+            userId,
+            approvedPostId: post.id,
+            startAt: post.match.booking.startAt,
+            endAt: post.match.booking.endAt,
+          })
+        : [];
+
     return {
       application,
       pickupPost: {
@@ -575,7 +780,7 @@ export async function applyToPickupPost(
         remainingSlots: Math.max(0, post.totalNeeded - nextApprovedCount),
         status: nextPostStatus,
       },
-      notifications: createdNotifications,
+      notifications: [...createdNotifications, ...conflictNotifications],
     };
   });
 
@@ -646,7 +851,21 @@ export async function reviewPickupApplication(
     const post = await tx.pickupPost.findUnique({
       where: { id: postId },
       include: {
-        match: { select: { id: true, creatorId: true, bookingId: true } },
+        match: {
+          select: {
+            id: true,
+            creatorId: true,
+            bookingId: true,
+            hostTeamId: true,
+            opponentTeamId: true,
+            booking: {
+              select: {
+                startAt: true,
+                endAt: true,
+              },
+            },
+          },
+        },
       },
     });
     if (!post) {
@@ -678,6 +897,9 @@ export async function reviewPickupApplication(
     let nextPostStatus = post.status;
     let updatedApp;
     let notification: Awaited<ReturnType<typeof createNotificationInTx>>;
+    let conflictNotifications: Awaited<
+      ReturnType<typeof createNotificationsInTx>
+    > = [];
 
     if (input.action === "APPROVE") {
       if (
@@ -693,12 +915,51 @@ export async function reviewPickupApplication(
       if (post.status === PickupPostStatus.CLOSED) {
         throw new AppError(400, "Bài tuyển đã đóng", "PICKUP_POST_CLOSED");
       }
+
+      // Kiểm tra lại xem ứng viên có gia nhập đội chủ nhà / đối thủ sau khi nộp đơn không
+      const matchTeamIds = [
+        post.match.hostTeamId,
+        post.match.opponentTeamId,
+      ].filter((teamId): teamId is string => teamId !== null);
+      if (matchTeamIds.length > 0) {
+        const participatingMembership = await tx.teamMember.findFirst({
+          where: {
+            userId: app.userId,
+            teamId: { in: matchTeamIds },
+          },
+          select: { teamId: true },
+        });
+        if (participatingMembership) {
+          throw new AppError(
+            409,
+            "Ứng viên đã là thành viên của một trong hai đội tham gia trận đấu nên không thể duyệt đá vãng lai",
+            "ALREADY_IN_PARTICIPATING_TEAM",
+          );
+        }
+      }
+
       if (post.approvedCount >= post.totalNeeded) {
         throw new AppError(
           409,
           "Bài tuyển đã đủ số lượng người chơi",
           "PICKUP_POST_FULL",
         );
+      }
+
+      if (post.match.booking) {
+        const conflictApproved = await findApprovedOverlappingPickup(tx, {
+          userId: app.userId,
+          excludePostId: post.id,
+          startAt: post.match.booking.startAt,
+          endAt: post.match.booking.endAt,
+        });
+        if (conflictApproved) {
+          throw new AppError(
+            409,
+            "Ứng viên này đã được duyệt một trận vãng lai khác trùng giờ nên không thể duyệt thêm",
+            "PICKUP_TIME_CONFLICT",
+          );
+        }
       }
 
       nextApprovedCount = post.approvedCount + 1;
@@ -722,6 +983,15 @@ export async function reviewPickupApplication(
           body: "Chủ kèo đã duyệt đơn đăng ký của bạn.",
           data: { pickupPostId: post.id, matchId: post.match.id },
       });
+
+      if (post.match.booking) {
+        conflictNotifications = await cancelOverlappingPickupApplications(tx, {
+          userId: app.userId,
+          approvedPostId: post.id,
+          startAt: post.match.booking.startAt,
+          endAt: post.match.booking.endAt,
+        });
+      }
     } else if (input.action === "REJECT") {
       if (
         app.status !== PickupApplicationStatus.PENDING &&
@@ -836,11 +1106,16 @@ export async function reviewPickupApplication(
         status: nextPostStatus,
       },
       notification,
+      conflictNotifications,
     };
   });
 
-  emitNotification(result.notification);
-  const { notification: _notification, ...response } = result;
+  emitNotifications([result.notification, ...result.conflictNotifications]);
+  const {
+    notification: _notification,
+    conflictNotifications: _conflictNotifications,
+    ...response
+  } = result;
   return response;
 }
 
@@ -859,7 +1134,20 @@ export async function cancelMyPickupApplication(
 
     const post = await tx.pickupPost.findUnique({
       where: { id: postId },
-      include: { match: { select: { id: true, creatorId: true } } },
+      include: {
+        match: {
+          select: {
+            id: true,
+            creatorId: true,
+            booking: {
+              select: {
+                startAt: true,
+                endAt: true,
+              },
+            },
+          },
+        },
+      },
     });
     if (!post) {
       throw new AppError(404, "Không tìm thấy bài tuyển vãng lai", "NOT_FOUND");
@@ -905,6 +1193,9 @@ export async function cancelMyPickupApplication(
     let promotedApplicationId: string | null = null;
     let notification: Awaited<ReturnType<typeof createNotificationInTx>> | null =
       null;
+    let conflictNotifications: Awaited<
+      ReturnType<typeof createNotificationsInTx>
+    > = [];
 
     if (wasApproved) {
       const decremented = Math.max(0, post.approvedCount - 1);
@@ -914,13 +1205,28 @@ export async function cancelMyPickupApplication(
         post.status !== PickupPostStatus.CLOSED &&
         decremented < post.totalNeeded
       ) {
-        const nextWaitlisted = await tx.pickupApplication.findFirst({
+        const waitlistedCandidates = await tx.pickupApplication.findMany({
           where: {
             pickupPostId: post.id,
             status: PickupApplicationStatus.WAITLISTED,
           },
           orderBy: { createdAt: "asc" },
         });
+
+        let nextWaitlisted: (typeof waitlistedCandidates)[number] | null = null;
+        for (const candidate of waitlistedCandidates) {
+          if (post.match.booking) {
+            const conflictApproved = await findApprovedOverlappingPickup(tx, {
+              userId: candidate.userId,
+              excludePostId: post.id,
+              startAt: post.match.booking.startAt,
+              endAt: post.match.booking.endAt,
+            });
+            if (conflictApproved) continue;
+          }
+          nextWaitlisted = candidate;
+          break;
+        }
 
         if (nextWaitlisted) {
           await tx.pickupApplication.update({
@@ -948,6 +1254,18 @@ export async function cancelMyPickupApplication(
                 matchId: post.match.id,
               },
           });
+
+          if (post.match.booking) {
+            conflictNotifications = await cancelOverlappingPickupApplications(
+              tx,
+              {
+                userId: nextWaitlisted.userId,
+                approvedPostId: post.id,
+                startAt: post.match.booking.startAt,
+                endAt: post.match.booking.endAt,
+              },
+            );
+          }
         } else {
           nextApprovedCount = decremented;
           if (post.status === PickupPostStatus.FULL) {
@@ -989,10 +1307,19 @@ export async function cancelMyPickupApplication(
         status: nextPostStatus,
       },
       notification,
+      conflictNotifications,
     };
   });
 
-  if (result.notification) emitNotification(result.notification);
-  const { notification: _notification, ...response } = result;
+  const toEmit = [
+    ...(result.notification ? [result.notification] : []),
+    ...result.conflictNotifications,
+  ];
+  if (toEmit.length > 0) emitNotifications(toEmit);
+  const {
+    notification: _notification,
+    conflictNotifications: _conflictNotifications,
+    ...response
+  } = result;
   return response;
 }

@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { requireAuth } from "../../middlewares/auth.middleware";
+import { optionalAuth, requireAuth } from "../../middlewares/auth.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   acceptMatchRequestController,
@@ -28,6 +28,7 @@ export const matchesRouter = Router();
 
 matchesRouter.get(
   "/",
+  optionalAuth,
   validate({ query: listMatchesQuerySchema }),
   listMatchesController,
 );

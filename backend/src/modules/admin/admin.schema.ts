@@ -5,6 +5,7 @@ import {
   MatchMode,
   MatchStatus,
   PitchSurface,
+  RefundStatus,
   UserRole,
   UserStatus,
 } from "@prisma/client";
@@ -27,6 +28,7 @@ export const adminPitchIdParamsSchema = z.object({
 export const adminListComplexesQuerySchema = z.object({
   status: z.enum(ApprovalStatus).optional(),
   district: z.string().trim().max(100).optional(),
+  ownerId: z.uuid("ID chủ sân không hợp lệ").optional(),
   search: z.string().trim().max(120).optional(),
   ...paginationSchema,
 });
@@ -36,6 +38,7 @@ export const adminUpdateComplexApprovalSchema = z.object({
 });
 
 export const adminUpdateComplexSchema = z.object({
+  ownerId: z.uuid("ID chủ sân không hợp lệ").optional(),
   name: z.string().trim().min(2).max(120).optional(),
   address: z.string().trim().min(5).max(255).optional(),
   district: z.string().trim().min(2).max(100).optional(),
@@ -167,6 +170,21 @@ export const adminCreateUserSchema = z.object({
 
 export const adminUpdateUserSchema = z
   .object({
+    fullName: z
+      .string()
+      .trim()
+      .min(2, "Họ tên tối thiểu 2 ký tự")
+      .max(100)
+      .optional(),
+    phone: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+      z
+        .string()
+        .trim()
+        .regex(/^(\+84|0)\d{9,10}$/, "Số điện thoại không hợp lệ")
+        .nullable()
+        .optional(),
+    ),
     role: z.enum(UserRole).optional(),
     status: z.enum(UserStatus).optional(),
     reliabilityScore: z.number().int().min(0).max(100).optional(),
@@ -190,6 +208,7 @@ export const adminUpdateMatchStatusSchema = z.object({
 export const adminListBookingsQuerySchema = z.object({
   status: z.enum(BookingStatus).optional(),
   source: z.enum(BookingSource).optional(),
+  refundStatus: z.enum(RefundStatus).optional(),
   complexId: z.uuid("ID cụm sân không hợp lệ").optional(),
   date: z
     .string()
@@ -199,6 +218,11 @@ export const adminListBookingsQuerySchema = z.object({
     .optional(),
   search: z.string().trim().max(120).optional(),
   ...paginationSchema,
+});
+
+export const adminUpdateBookingRefundSchema = z.object({
+  refundStatus: z.enum([RefundStatus.COMPLETED, RefundStatus.REJECTED]),
+  note: z.string().trim().max(255).optional(),
 });
 
 export type AdminListComplexesQuery = z.infer<
@@ -217,4 +241,7 @@ export type AdminUpdateUserInput = z.infer<typeof adminUpdateUserSchema>;
 export type AdminListMatchesQuery = z.infer<typeof adminListMatchesQuerySchema>;
 export type AdminListBookingsQuery = z.infer<
   typeof adminListBookingsQuerySchema
+>;
+export type AdminUpdateBookingRefundInput = z.infer<
+  typeof adminUpdateBookingRefundSchema
 >;

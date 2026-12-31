@@ -10,6 +10,7 @@ export interface User {
   email: string;
   fullName: string;
   phone?: string | null;
+  avatarUrl?: string | null;
   role: UserRole;
   playerProfile?: {
     skillLevel?: string | null;
@@ -157,7 +158,15 @@ export type BookingSlotStatus =
   | "BLOCKED"
   | "RELEASED";
 
-export type PaymentProvider = "VIETQR" | "VNPAY" | "MOMO" | "MOCK";
+export type PaymentProvider =
+  | "VIETQR"
+  | "VNPAY"
+  | "MOMO"
+  | "CASH"
+  | "OTHER"
+  | "MOCK";
+
+export type CollectPaymentMethod = "CASH" | "OTHER";
 
 export type PaymentStatus = "PENDING" | "SUCCEEDED" | "FAILED" | "REFUNDED";
 
@@ -283,6 +292,17 @@ export interface PaymentItem {
   createdAt: string;
 }
 
+export type RefundStatus = "NONE" | "PENDING" | "COMPLETED" | "REJECTED";
+
+export interface RefundPolicyPreview {
+  hoursBefore: number;
+  refundPercent: 0 | 50 | 100;
+  refundAmount: number;
+  refundStatus: RefundStatus;
+  tier: "FULL" | "PARTIAL" | "NONE";
+  label: string;
+}
+
 export interface BookingBase {
   id: string;
   bookingCode: string;
@@ -299,6 +319,12 @@ export interface BookingBase {
   guestName: string | null;
   guestPhone: string | null;
   note: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string | null;
+  refundStatus?: RefundStatus;
+  refundAmount?: number;
+  refundPercent?: number;
+  refundedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -308,10 +334,19 @@ export interface BookingListItem extends BookingBase {
   slots: BookingSlotSummary[];
 }
 
+export interface CheckInQrInfo {
+  qrPayload: string;
+  expiresAt: string;
+  refreshIntervalSeconds: number;
+}
+
 export interface BookingDetail extends BookingBase {
   pitch: BookingPitchSummary;
   slots?: BookingSlotSummary[];
   payments?: PaymentItem[];
+  pendingPaymentInstructions?: PaymentInstructions | null;
+  checkInQr?: CheckInQrInfo | null;
+  refundPolicy?: RefundPolicyPreview | null;
 }
 
 export interface HoldBookingResponse {
@@ -325,6 +360,10 @@ export interface PaymentInstructions {
   amount: number;
   transferContent: string;
   qrPayload?: string;
+  bankBin?: string;
+  bankName?: string;
+  accountNo?: string;
+  accountName?: string;
 }
 
 export interface InitiatePaymentResponse {
@@ -345,6 +384,7 @@ export type ReviewTargetType = "COMPLEX" | "PLAYER";
 export interface PublicPlayer {
   id: string;
   fullName: string;
+  avatarUrl?: string | null;
   playerProfile?: {
     skillLevel?: string | null;
     preferredPositions?: string[];
@@ -438,7 +478,7 @@ export interface TeamDetail extends TeamBase {
 
 export interface TeamPayload {
   name: string;
-  logoUrl?: string;
+  logoUrl?: string | null;
   jerseyColor?: string;
   skillLevel: SkillLevel;
   area?: string;
@@ -486,17 +526,27 @@ export type PlayerPosition = "GK" | "DF" | "MF" | "FW";
 export type PickupPostStatus = "OPEN" | "FULL" | "CLOSED";
 export type PickupApplicationStatus = "PENDING" | "APPROVED" | "WAITLISTED" | "REJECTED" | "CANCELLED" | "NO_SHOW";
 export interface MatchTeam { id: string; name: string; logoUrl?: string | null; jerseyColor?: string | null; skillLevel?: SkillLevel; area?: string | null; captainId?: string; _count?: { members: number }; }
-export interface MatchBooking { id: string; bookingCode: string; startAt: string; endAt: string; totalAmount?: number; status: BookingStatus; pitch: { id: string; name: string; pitchType: number; surface?: string | null; complex: { id: string; name: string; address: string; district: string; lat?: number; lng?: number } } }
+export interface MatchBooking { id: string; bookingCode: string; startAt: string; endAt: string; totalAmount?: number; depositAmount?: number; status: BookingStatus; pitch: { id: string; name: string; pitchType: number; surface?: string | null; complex: { id: string; name: string; address: string; district: string; lat?: number; lng?: number } } }
 export interface ChatRoomRef { id: string; }
 export interface MatchItem {
   id: string; bookingId: string; creatorId: string; hostTeamId: string; opponentTeamId: string | null;
   mode: MatchMode; skillLevel: SkillLevel; jerseyColor: string | null; costSplitType: CostSplitType; status: MatchStatus;
   description: string | null; createdAt: string; updatedAt: string; creator: PublicPlayer; hostTeam: MatchTeam;
   opponentTeam: MatchTeam | null; booking: MatchBooking; pickupPost: PickupPostBase | null; chatRoom: ChatRoomRef | null; _count: { requests: number };
+  myTeamRequestStatus?: MatchRequestStatus | null;
 }
 export interface PickupPostBase { id: string; matchId: string; totalNeeded: number; approvedCount: number; feePerPlayer: number; neededPositions: PlayerPosition[]; autoApprove: boolean; note: string | null; status: PickupPostStatus; createdAt: string; updatedAt: string; remainingSlots?: number; }
 export interface PickupPost extends PickupPostBase { match: MatchItem; remainingSlots: number; _count?: { applications: number }; }
-export interface MatchRequest { id: string; matchId: string; teamId: string; message: string | null; jerseyColor: string | null; status: MatchRequestStatus; createdAt: string; updatedAt: string; team: MatchTeam & { captain?: { id: string; fullName: string; phone?: string | null } }; }
+export interface MatchRequest { id: string; matchId: string; teamId: string; message: string | null; jerseyColor: string | null; status: MatchRequestStatus; createdAt: string; updatedAt: string; team: MatchTeam & { captain?: { id: string; fullName: string; phone?: string | null } }; overlapMemberCount?: number; overlapMembers?: { id: string; fullName: string }[]; }
+export type AttendanceResponse = "GOING" | "ABSENT" | "MAYBE";
+export interface MatchAttendanceTeam {
+  teamId: string;
+  teamName: string;
+  side: "HOST" | "OPPONENT" | "INTERNAL";
+  summary: { total: number; going: number; absent: number; maybe: number; noResponse: number };
+  roster: { user: PublicPlayer; teamRole: TeamRole; response: AttendanceResponse | null; updatedAt: string | null }[];
+}
+export interface MatchAttendanceData { matchId: string; teams: MatchAttendanceTeam[]; }
 export interface PickupApplication { id: string; pickupPostId: string; userId: string; position: PlayerPosition | null; positions?: PlayerPosition[]; note: string | null; status: PickupApplicationStatus; confirmedAt: string | null; createdAt: string; updatedAt: string; user?: PublicPlayer & { phone?: string | null }; pickupPost?: PickupPostBase & { match: MatchItem }; }
 export interface CreateMatchPayload { bookingId: string; hostTeamId: string; mode: MatchMode; skillLevel: SkillLevel; jerseyColor?: string; costSplitType: CostSplitType; description?: string; pickup?: { totalNeeded: number; feePerPlayer: number; neededPositions: PlayerPosition[]; autoApprove: boolean; note?: string }; }
 
@@ -569,6 +619,7 @@ export interface CheckInBooking extends BookingBase {
     isLinkedBlock: boolean;
     pitch: { id: string; name: string; pitchType: number };
   }[];
+  payments?: PaymentItem[];
 }
 
 export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
@@ -629,6 +680,67 @@ export interface OwnerBookingItem extends BookingBase {
     status: BookingSlotStatus;
     isLinkedBlock: boolean;
     pitch: { name: string };
+  }[];
+  payments?: PaymentItem[];
+}
+
+export interface CollectOwnerPaymentPayload {
+  amount: number;
+  method: CollectPaymentMethod;
+  note?: string;
+}
+
+export interface CollectOwnerPaymentResponse {
+  booking: OwnerBookingItem;
+  payment: PaymentItem;
+  paidAmount: number;
+  remainingAmount: number;
+}
+
+export type OwnerRevenuePeriod = "day" | "week" | "month";
+
+export interface OwnerRevenueReport {
+  period: OwnerRevenuePeriod;
+  range: { startDate: string; endDate: string };
+  summary: {
+    collectedRevenue: number;
+    grossBookingValue: number;
+    outstandingAmount: number;
+    totalBookings: number;
+    cancelledBookings: number;
+    refundPendingAmount: number;
+  };
+  occupancy: {
+    peakRate: number;
+    peakBookedSlots: number;
+    peakCapacitySlots: number;
+    normalRate: number;
+    normalBookedSlots: number;
+    normalCapacitySlots: number;
+    overallRate: number;
+  };
+  paymentBreakdown: {
+    provider: PaymentProvider;
+    amount: number;
+    percent: number;
+  }[];
+  series: {
+    key: string;
+    label: string;
+    subLabel: string;
+    collectedRevenue: number;
+    grossRevenue: number;
+    bookingCount: number;
+  }[];
+  topPitches: {
+    pitchId: string;
+    pitchName: string;
+    complexName: string;
+    pitchType: number;
+    bookingCount: number;
+    bookedHours: number;
+    revenue: number;
+    sharePercent: number;
   }[];
 }
 

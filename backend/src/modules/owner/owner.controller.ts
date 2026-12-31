@@ -1,10 +1,12 @@
 import type { Request, Response } from "express";
 import { AppError } from "../../utils/app-error";
 import type {
+  CollectPaymentInput,
   CreateComplexInput,
   CreateManualBookingInput,
   CreatePitchInput,
   ListOwnerBookingsQuery,
+  OwnerRevenueQuery,
   ReplacePitchLinksInput,
   ReplacePricingRulesInput,
   UpdateComplexInput,
@@ -121,4 +123,25 @@ export async function cancelManualBookingController(
   const { id } = res.locals.validated.params as { id: string };
   const booking = await ownerService.cancelManualBooking(id, req.user);
   res.status(200).json({ booking });
+}
+
+export async function collectRemainingPaymentController(
+  req: Request,
+  res: Response,
+) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { id } = res.locals.validated.params as { id: string };
+  const result = await ownerService.collectRemainingPayment(
+    id,
+    req.user,
+    req.body as CollectPaymentInput,
+  );
+  res.status(201).json(result);
+}
+
+export async function getOwnerRevenueController(req: Request, res: Response) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const query = res.locals.validated.query as OwnerRevenueQuery;
+  const report = await ownerService.getOwnerRevenueReport(req.user, query);
+  res.status(200).json(report);
 }

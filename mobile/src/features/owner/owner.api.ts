@@ -2,6 +2,8 @@ import { api } from "@/services/api";
 import type {
   BookingBase,
   BookingStatus,
+  CollectOwnerPaymentPayload,
+  CollectOwnerPaymentResponse,
   CreateManualBookingPayload,
   CreateOwnerComplexPayload,
   CreateOwnerPitchPayload,
@@ -9,6 +11,8 @@ import type {
   OwnerComplex,
   OwnerPitch,
   OwnerPricingRule,
+  OwnerRevenuePeriod,
+  OwnerRevenueReport,
   PaginatedResponse,
   PricingRuleInput,
   UpdateOwnerComplexPayload,
@@ -126,4 +130,28 @@ export async function cancelOwnerBookingApi(id: string): Promise<BookingBase> {
     `/owner/bookings/${id}/cancel`,
   );
   return data.booking;
+}
+
+export async function collectOwnerPaymentApi(
+  id: string,
+  payload: CollectOwnerPaymentPayload,
+): Promise<CollectOwnerPaymentResponse> {
+  const { data } = await api.post<CollectOwnerPaymentResponse>(
+    `/owner/bookings/${id}/collect-payment`,
+    payload,
+  );
+  return data;
+}
+
+export async function getOwnerRevenueReportApi(params: {
+  period: OwnerRevenuePeriod;
+  complexId?: string;
+}): Promise<OwnerRevenueReport> {
+  const { data } = await api.get<OwnerRevenueReport>("/owner/revenue", {
+    params: {
+      period: params.period,
+      ...(params.complexId ? { complexId: params.complexId } : {}),
+    },
+  });
+  return data;
 }

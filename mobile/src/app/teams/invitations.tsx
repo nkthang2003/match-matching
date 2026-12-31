@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { PresetAvatar } from "@/components/ui/preset-avatar";
 import {
   listMyTeamInvitationsApi,
   listMyTeamsApi,
@@ -97,11 +98,13 @@ export default function TeamInvitationsScreen() {
     return (
       <View style={styles.card}>
         <View style={styles.cardTop}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>
-              {(team?.name ?? "T").trim().charAt(0).toUpperCase()}
-            </Text>
-          </View>
+          <PresetAvatar
+            value={team?.logoUrl}
+            fallbackText={team?.name ?? "T"}
+            size={48}
+            defaultBg="#E6F5EC"
+            defaultTextColor="#0F8A43"
+          />
           <View style={styles.flex}>
             <Text style={styles.teamName} numberOfLines={1}>
               {team?.name ?? "Đội bóng"}

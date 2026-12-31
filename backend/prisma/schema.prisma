@@ -95,6 +95,8 @@ enum PaymentProvider {
   VIETQR
   VNPAY
   MOMO
+  CASH
+  OTHER
   MOCK
 }
 
@@ -103,6 +105,13 @@ enum PaymentStatus {
   SUCCEEDED
   FAILED
   REFUNDED
+}
+
+enum RefundStatus {
+  NONE
+  PENDING
+  COMPLETED
+  REJECTED
 }
 
 enum MatchMode {
@@ -433,6 +442,12 @@ model Booking {
   guestName     String?       @map("guest_name")
   guestPhone    String?       @map("guest_phone")
   note          String?
+  cancelledAt   DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason  String?       @map("cancel_reason")
+  refundStatus  RefundStatus  @default(NONE) @map("refund_status")
+  refundAmount  Int           @default(0) @map("refund_amount")
+  refundPercent Int           @default(0) @map("refund_percent")
+  refundedAt    DateTime?     @map("refunded_at") @db.Timestamptz(6)
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 

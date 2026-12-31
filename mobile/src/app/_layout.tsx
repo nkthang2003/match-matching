@@ -177,6 +177,7 @@ export default function RootLayout() {
             <Stack.Screen name="teams/[id]" options={{ headerShown: true, title: "Chi tiết đội" }} />
             <Stack.Screen name="chat/[roomId]" options={{ headerShown: true, title: "Phòng chat" }} />
             <Stack.Screen name="owner/check-in" options={{ headerShown: true, title: "Check-in đơn đặt sân" }} />
+            <Stack.Screen name="owner/revenue" options={{ headerShown: true, title: "Báo cáo doanh thu" }} />
             <Stack.Screen name="owner/complex-form" options={{ headerShown: true, title: "Thông tin cụm sân" }} />
             <Stack.Screen name="owner/pitch-manage" options={{ headerShown: true, title: "Quản lý sân & bảng giá" }} />
           </Stack>

@@ -50,6 +50,38 @@ export async function requireAuth(
   next();
 }
 
+export async function optionalAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    next();
+    return;
+  }
+
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    next();
+    return;
+  }
+
+  try {
+    const payload = verifyAccessToken(token);
+    const user = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: { id: true, role: true, status: true },
+    });
+    if (user && user.status === UserStatus.ACTIVE) {
+      req.user = { id: user.id, role: user.role };
+    }
+  } catch {
+    // Token không hợp lệ/hết hạn thì xem như khách chưa đăng nhập
+  }
+  next();
+}
+
 export function requireRole(...allowedRoles: UserRole[]) {
   return (req: Request, _res: Response, next: NextFunction) => {
     if (!req.user) {

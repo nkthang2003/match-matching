@@ -23,7 +23,18 @@ export const listMyBookingsQuerySchema = z.object({
 });
 
 export const payBookingSchema = z.object({
-  provider: z.enum(PaymentProvider).default(PaymentProvider.MOCK),
+  provider: z
+    .enum([
+      PaymentProvider.VIETQR,
+      PaymentProvider.VNPAY,
+      PaymentProvider.MOMO,
+      PaymentProvider.MOCK,
+    ])
+    .default(PaymentProvider.VIETQR),
+});
+
+export const payRemainingSchema = z.object({
+  provider: z.enum([PaymentProvider.VIETQR, PaymentProvider.MOMO]),
 });
 
 export const mockConfirmPaymentSchema = z.object({
@@ -40,8 +51,16 @@ export const checkInBookingSchema = z
     error: "Cần truyền qrToken hoặc bookingCode để check-in",
   });
 
+export const cancelBookingSchema = z
+  .object({
+    reason: z.string().trim().max(300, "Lý do hủy tối đa 300 ký tự").optional(),
+  })
+  .optional();
+
 export type HoldBookingInput = z.infer<typeof holdBookingSchema>;
+export type CancelBookingInput = z.infer<typeof cancelBookingSchema>;
 export type ListMyBookingsQuery = z.infer<typeof listMyBookingsQuerySchema>;
 export type PayBookingInput = z.infer<typeof payBookingSchema>;
+export type PayRemainingInput = z.infer<typeof payRemainingSchema>;
 export type MockConfirmPaymentInput = z.infer<typeof mockConfirmPaymentSchema>;
 export type CheckInBookingInput = z.infer<typeof checkInBookingSchema>;

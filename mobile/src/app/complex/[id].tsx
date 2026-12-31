@@ -43,6 +43,7 @@ import {
   formatVnd,
   getVnDateString,
   getVnDayChipLabel,
+  pitchSurfaceLabel,
 } from "@/utils/format";
 
 interface SlotSelection {
@@ -194,7 +195,11 @@ export default function ComplexDetailScreen() {
 
   const complex = complexQuery.data;
   const pitches = useMemo(
-    () => availabilityQuery.data?.pitches ?? [],
+    () =>
+      (availabilityQuery.data?.pitches ?? []).map((pitch) => ({
+        ...pitch,
+        slots: pitch.slots.filter((slot) => slot.status !== "PAST"),
+      })),
     [availabilityQuery.data?.pitches],
   );
   const myActiveBookings = useMemo(() => {
@@ -622,7 +627,7 @@ export default function ComplexDetailScreen() {
 
                   {pitch.surface ? (
                     <Text style={styles.pitchMeta}>
-                      Mặt sân: {pitch.surface}
+                      Mặt sân: {pitchSurfaceLabel(pitch.surface)}
                     </Text>
                   ) : null}
 
@@ -639,7 +644,12 @@ export default function ComplexDetailScreen() {
                     </Text>
                   ) : null}
 
-                  <View style={styles.ribbonGrid}>
+                  {pitch.slots.length === 0 ? (
+                    <Text style={styles.muted}>
+                      Đã hết khung giờ còn lại trong ngày này.
+                    </Text>
+                  ) : (
+                    <View style={styles.ribbonGrid}>
                     {chunkSlots(pitch.slots, GRID_COLS).map((row, rowIndex) => {
                       const slotMeta = (idx: number) => {
                         if (idx < 0 || idx >= pitch.slots.length) return null;
@@ -829,7 +839,8 @@ export default function ComplexDetailScreen() {
                         </View>
                       );
                     })}
-                  </View>
+                    </View>
+                  )}
                 </View>
               ))}
             </View>

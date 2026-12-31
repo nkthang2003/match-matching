@@ -8,6 +8,7 @@ import {
   createAdminUserController,
   deleteAdminComplexController,
   deleteAdminPitchController,
+  deleteAdminUserController,
   getAdminOverviewController,
   listAdminBookingsController,
   listAdminComplexesController,
@@ -17,6 +18,7 @@ import {
   replaceAdminPricingRulesController,
   updateAdminComplexApprovalController,
   updateAdminComplexController,
+  updateAdminBookingRefundController,
   updateAdminMatchStatusController,
   updateAdminPitchController,
   updateAdminUserController,
@@ -33,6 +35,7 @@ import {
   adminPitchIdParamsSchema,
   adminReplacePitchLinksSchema,
   adminReplacePricingRulesSchema,
+  adminUpdateBookingRefundSchema,
   adminUpdateComplexApprovalSchema,
   adminUpdateComplexSchema,
   adminUpdateMatchStatusSchema,
@@ -121,6 +124,11 @@ adminRouter.patch(
   validate({ params: adminIdParamsSchema, body: adminUpdateUserSchema }),
   updateAdminUserController,
 );
+adminRouter.delete(
+  "/users/:id",
+  validate({ params: adminIdParamsSchema }),
+  deleteAdminUserController,
+);
 
 adminRouter.get(
   "/matches",
@@ -137,4 +145,9 @@ adminRouter.get(
   "/bookings",
   validate({ query: adminListBookingsQuerySchema }),
   listAdminBookingsController,
+);
+adminRouter.patch(
+  "/bookings/:id/refund",
+  validate({ params: adminIdParamsSchema, body: adminUpdateBookingRefundSchema }),
+  updateAdminBookingRefundController,
 );

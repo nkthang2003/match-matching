@@ -73,6 +73,10 @@ export function formatVnDateTime(iso: string): string {
   return `${formatVnTime(iso)} · ${formatVnDate(iso)}`;
 }
 
+export function formatVnTimeRange(startIso: string, endIso: string): string {
+  return `${formatVnTime(startIso)}–${formatVnTime(endIso)} · ${formatVnDate(startIso)}`;
+}
+
 export function getDurationMinutes(startIso: string, endIso: string): number {
   const diff = new Date(endIso).getTime() - new Date(startIso).getTime();
   return Math.max(0, Math.round(diff / 60_000));
@@ -98,4 +102,42 @@ export function matchStatusLabel(status: string): string {
 
 export function matchModeLabel(mode: string): string {
   return mode === "INTERNAL" ? "NỘI BỘ" : mode === "VERSUS_TEAM" ? "ĐỐI ĐẦU" : mode;
+}
+
+export function pitchSurfaceLabel(surface: string | null | undefined): string {
+  const labels: Record<string, string> = {
+    ARTIFICIAL_TURF: "Cỏ nhân tạo",
+    FUTSAL: "Futsal",
+    NATURAL_GRASS: "Cỏ tự nhiên",
+  };
+  return surface ? (labels[surface] ?? surface) : "";
+}
+
+export function skillLevelLabel(level: string | null | undefined): string {
+  const labels: Record<string, string> = {
+    BEGINNER: "Mới chơi",
+    INTERMEDIATE: "Trung bình",
+    ADVANCED: "Nâng cao",
+    SEMI_PRO: "Bán chuyên",
+  };
+  return level ? (labels[level] ?? level) : "";
+}
+
+export function matchRequestStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    PENDING: "Chờ duyệt",
+    ACCEPTED: "Đã chấp nhận",
+    REJECTED: "Đã từ chối",
+    WITHDRAWN: "Đã rút",
+  };
+  return labels[status] ?? status;
+}
+
+export function pickupStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    OPEN: "Đang mở",
+    FULL: "Đã đủ",
+    CLOSED: "Đã đóng",
+  };
+  return labels[status] ?? status;
 }

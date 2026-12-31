@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Redirect, Stack, useLocalSearchParams } from "expo-router";
 import { useMemo, useState } from "react";
@@ -31,7 +32,11 @@ import type {
   PitchSurface,
   PricingRuleInput,
 } from "@/types/api";
-import { formatVnd } from "@/utils/format";
+import {
+  formatNumberDots,
+  formatVnd,
+  parseDigitsNumber,
+} from "@/utils/format";
 
 const PITCH_TYPES = [5, 7, 11];
 const SURFACES: { value: PitchSurface; label: string }[] = [
@@ -56,8 +61,15 @@ const DAYS = [
 ];
 
 function formatDaysLabel(days: number[]): string {
-  const sorted = Array.from(new Set(days)).sort((a, b) => a - b);
-  if (sorted.length === 7) return "Cả tuần";
+  const unique = Array.from(new Set(days));
+  if (unique.length === 7) return "Cả tuần";
+  const hasWeekdays =
+    unique.length === 5 && [1, 2, 3, 4, 5].every((d) => unique.includes(d));
+  if (hasWeekdays) return "T2–T6";
+  const hasWeekend =
+    unique.length === 2 && unique.includes(0) && unique.includes(6);
+  if (hasWeekend) return "T7–CN";
+  const order = [1, 2, 3, 4, 5, 6, 0];
   const map: Record<number, string> = {
     0: "CN",
     1: "T2",
@@ -67,7 +79,26 @@ function formatDaysLabel(days: number[]): string {
     5: "T6",
     6: "T7",
   };
-  return sorted.map((d) => map[d]).join(", ");
+  return order
+    .filter((d) => unique.includes(d))
+    .map((d) => map[d])
+    .join(", ");
+}
+
+function shiftHalfHour(hhmm: string, deltaMinutes: number): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return hhmm;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
+  const total = Math.max(0, Math.min(24 * 60, h * 60 + m + deltaMinutes));
+  const nextH = Math.floor(total / 60);
+  const nextM = total % 60;
+  return `${String(nextH).padStart(2, "0")}:${String(nextM).padStart(2, "0")}`;
+}
+
+function formatPricePerSlot(pricePerHour: number): string {
+  return formatVnd(Math.round(pricePerHour / 2));
 }
 
 export default function OwnerPitchManageScreen() {
@@ -368,13 +399,19 @@ export default function OwnerPitchManageScreen() {
                 {pitch.pricingRules.length > 0 ? (
                   <View style={styles.rulesPreview}>
                     {pitch.pricingRules.map((rule) => (
-                      <Text key={rule.id} style={styles.ruleLine}>
-                        • {formatDaysLabel(rule.dayOfWeek)} · {rule.startTime}–
-                        {rule.endTime}:{" "}
+                      <View key={rule.id} style={styles.rulePreviewRow}>
+                        <View style={styles.rulePreviewLeft}>
+                          <Text style={styles.rulePreviewDays}>
+                            {formatDaysLabel(rule.dayOfWeek)}
+                          </Text>
+                          <Text style={styles.rulePreviewTime}>
+                            {rule.startTime} – {rule.endTime}
+                          </Text>
+                        </View>
                         <Text style={styles.rulePrice}>
                           {formatVnd(rule.pricePerHour)}/giờ
                         </Text>
-                      </Text>
+                      </View>
                     ))}
                   </View>
                 ) : (
@@ -551,187 +588,350 @@ export default function OwnerPitchManageScreen() {
             ]}
           >
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                Bảng giá · {pricingPitch?.name}
-              </Text>
-              <Pressable onPress={() => setPricingPitch(null)} hitSlop={8}>
-                <Text style={styles.closeIcon}>✕</Text>
+              <View>
+                <Text style={styles.modalTitle}>
+                  Bảng giá · {pricingPitch?.name}
+                </Text>
+                <Text style={styles.modalSub}>
+                  Giờ mở cửa: {complex?.openTime ?? "06:00"} –{" "}
+                  {complex?.closeTime ?? "23:00"} · Tránh chồng lấn khung giờ
+                </Text>
+              </View>
+              <Pressable
+                style={styles.closeBtn}
+                onPress={() => setPricingPitch(null)}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={20} color="#475569" />
               </Pressable>
             </View>
 
-            <View style={styles.chipRow}>
-              <Pressable
-                style={styles.presetBtn}
-                onPress={() => {
-                  const base =
-                    pricingPitch?.pitchType === 7
-                      ? 450000
-                      : pricingPitch?.pitchType === 11
-                        ? 800000
-                        : 250000;
-                  setRulesDraft([
-                    {
-                      dayOfWeek: [0, 1, 2, 3, 4, 5, 6],
-                      startTime: complex?.openTime ?? "06:00",
-                      endTime: complex?.closeTime ?? "23:00",
-                      pricePerHour: base,
-                      label: "Giá đồng nhất",
-                    },
-                  ]);
-                }}
-              >
-                <Text style={styles.presetBtnText}>Đồng giá cả ngày</Text>
-              </Pressable>
-              <Pressable
-                style={styles.presetBtn}
-                onPress={() => {
-                  const base =
-                    pricingPitch?.pitchType === 7
-                      ? 450000
-                      : pricingPitch?.pitchType === 11
-                        ? 800000
-                        : 250000;
-                  setRulesDraft([
-                    {
-                      dayOfWeek: [1, 2, 3, 4, 5],
-                      startTime: complex?.openTime ?? "06:00",
-                      endTime: "17:00",
-                      pricePerHour: base,
-                      label: "Giờ thấp điểm (T2-T6)",
-                    },
-                    {
-                      dayOfWeek: [1, 2, 3, 4, 5],
-                      startTime: "17:00",
-                      endTime: complex?.closeTime ?? "23:00",
-                      pricePerHour: base + 120000,
-                      label: "Giờ vàng (T2-T6)",
-                    },
-                    {
-                      dayOfWeek: [0, 6],
-                      startTime: complex?.openTime ?? "06:00",
-                      endTime: complex?.closeTime ?? "23:00",
-                      pricePerHour: base + 150000,
-                      label: "Cuối tuần (T7-CN)",
-                    },
-                  ]);
-                }}
-              >
-                <Text style={styles.presetBtnText}>Mẫu T2-T6 & cuối tuần</Text>
-              </Pressable>
+            <View style={styles.presetSection}>
+              <Text style={styles.presetSectionLabel}>Chọn mẫu nhanh:</Text>
+              <View style={styles.chipRow}>
+                <Pressable
+                  style={styles.presetBtn}
+                  onPress={() => {
+                    const base =
+                      pricingPitch?.pitchType === 7
+                        ? 450000
+                        : pricingPitch?.pitchType === 11
+                          ? 800000
+                          : 250000;
+                    setRulesDraft([
+                      {
+                        dayOfWeek: [0, 1, 2, 3, 4, 5, 6],
+                        startTime: complex?.openTime ?? "06:00",
+                        endTime: complex?.closeTime ?? "23:00",
+                        pricePerHour: base,
+                        label: "Giá đồng nhất",
+                      },
+                    ]);
+                  }}
+                >
+                  <Ionicons name="sparkles-outline" size={13} color="#166534" />
+                  <Text style={styles.presetBtnText}>Đồng giá cả ngày</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.presetBtn}
+                  onPress={() => {
+                    const base =
+                      pricingPitch?.pitchType === 7
+                        ? 450000
+                        : pricingPitch?.pitchType === 11
+                          ? 800000
+                          : 250000;
+                    setRulesDraft([
+                      {
+                        dayOfWeek: [1, 2, 3, 4, 5],
+                        startTime: complex?.openTime ?? "06:00",
+                        endTime: "17:00",
+                        pricePerHour: base,
+                        label: "Giờ thấp điểm (T2-T6)",
+                      },
+                      {
+                        dayOfWeek: [1, 2, 3, 4, 5],
+                        startTime: "17:00",
+                        endTime: complex?.closeTime ?? "23:00",
+                        pricePerHour: base + 120000,
+                        label: "Giờ vàng (T2-T6)",
+                      },
+                      {
+                        dayOfWeek: [0, 6],
+                        startTime: complex?.openTime ?? "06:00",
+                        endTime: complex?.closeTime ?? "23:00",
+                        pricePerHour: base + 150000,
+                        label: "Cuối tuần (T7-CN)",
+                      },
+                    ]);
+                  }}
+                >
+                  <Ionicons name="calendar-outline" size={13} color="#166534" />
+                  <Text style={styles.presetBtnText}>
+                    Ngày thường & Cuối tuần
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
             <ScrollView
-              contentContainerStyle={{ gap: 10, paddingBottom: 12 }}
+              contentContainerStyle={{ gap: 12, paddingBottom: 14 }}
               keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
             >
-              {rulesDraft.map((rule, idx) => (
-                <View key={idx} style={styles.ruleEditor}>
-                  <View style={styles.ruleEditorTop}>
-                    <Text style={styles.ruleEditorTitle}>
-                      Khung giá #{idx + 1}
-                    </Text>
-                    <View style={styles.quickDayGroup}>
-                      <Pressable
-                        style={styles.quickDayBtn}
-                        onPress={() =>
-                          updateRule(idx, { dayOfWeek: [1, 2, 3, 4, 5] })
-                        }
-                      >
-                        <Text style={styles.quickDayText}>T2-T6</Text>
-                      </Pressable>
-                      <Pressable
-                        style={styles.quickDayBtn}
-                        onPress={() => updateRule(idx, { dayOfWeek: [0, 6] })}
-                      >
-                        <Text style={styles.quickDayText}>T7-CN</Text>
-                      </Pressable>
-                      <Pressable
-                        style={styles.quickDayBtn}
-                        onPress={() =>
-                          updateRule(idx, { dayOfWeek: [0, 1, 2, 3, 4, 5, 6] })
-                        }
-                      >
-                        <Text style={styles.quickDayText}>Cả tuần</Text>
-                      </Pressable>
+              {rulesDraft.map((rule, idx) => {
+                const isWeekdays =
+                  rule.dayOfWeek.length === 5 &&
+                  [1, 2, 3, 4, 5].every((d) => rule.dayOfWeek.includes(d));
+                const isWeekend =
+                  rule.dayOfWeek.length === 2 &&
+                  rule.dayOfWeek.includes(0) &&
+                  rule.dayOfWeek.includes(6);
+                const isAllWeek = rule.dayOfWeek.length === 7;
+                const priceText =
+                  rule.pricePerHour > 0
+                    ? formatNumberDots(String(rule.pricePerHour))
+                    : "";
+
+                return (
+                  <View key={idx} style={styles.ruleEditor}>
+                    <View style={styles.ruleEditorTop}>
+                      <View style={styles.ruleTitleGroup}>
+                        <View style={styles.ruleIndexBadge}>
+                          <Text style={styles.ruleIndexText}>
+                            Khung {idx + 1}
+                          </Text>
+                        </View>
+                        <Text style={styles.ruleSummaryLive} numberOfLines={1}>
+                          {rule.dayOfWeek.length > 0
+                            ? formatDaysLabel(rule.dayOfWeek)
+                            : "Chưa chọn ngày"}{" "}
+                          · {rule.startTime}–{rule.endTime}
+                        </Text>
+                      </View>
                       {rulesDraft.length > 1 ? (
                         <Pressable
+                          style={styles.deleteIconBtn}
                           onPress={() =>
                             setRulesDraft((prev) =>
                               prev.filter((_, i) => i !== idx),
                             )
                           }
+                          hitSlop={6}
                         >
-                          <Text style={styles.deleteText}>Xóa</Text>
+                          <Ionicons
+                            name="trash-outline"
+                            size={16}
+                            color="#DC2626"
+                          />
                         </Pressable>
                       ) : null}
                     </View>
-                  </View>
 
-                  <View style={styles.daysRow}>
-                    {DAYS.map((d) => {
-                      const active = rule.dayOfWeek.includes(d.v);
-                      return (
-                        <Pressable
-                          key={d.v}
-                          style={[styles.dayChip, active && styles.chipActive]}
-                          onPress={() => toggleRuleDay(idx, d.v)}
-                        >
-                          <Text
+                    <View style={styles.sectionBlock}>
+                      <View style={styles.sectionLabelRow}>
+                        <Text style={styles.smallLabel}>Ngày áp dụng</Text>
+                        <View style={styles.quickDayGroup}>
+                          <Pressable
                             style={[
-                              styles.dayChipText,
-                              active && styles.chipTextActive,
+                              styles.quickDayBtn,
+                              isWeekdays && styles.quickDayBtnActive,
                             ]}
+                            onPress={() =>
+                              updateRule(idx, { dayOfWeek: [1, 2, 3, 4, 5] })
+                            }
                           >
-                            {d.l}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                            <Text
+                              style={[
+                                styles.quickDayText,
+                                isWeekdays && styles.quickDayTextActive,
+                              ]}
+                            >
+                              T2–T6
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={[
+                              styles.quickDayBtn,
+                              isWeekend && styles.quickDayBtnActive,
+                            ]}
+                            onPress={() =>
+                              updateRule(idx, { dayOfWeek: [0, 6] })
+                            }
+                          >
+                            <Text
+                              style={[
+                                styles.quickDayText,
+                                isWeekend && styles.quickDayTextActive,
+                              ]}
+                            >
+                              T7–CN
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={[
+                              styles.quickDayBtn,
+                              isAllWeek && styles.quickDayBtnActive,
+                            ]}
+                            onPress={() =>
+                              updateRule(idx, {
+                                dayOfWeek: [0, 1, 2, 3, 4, 5, 6],
+                              })
+                            }
+                          >
+                            <Text
+                              style={[
+                                styles.quickDayText,
+                                isAllWeek && styles.quickDayTextActive,
+                              ]}
+                            >
+                              Cả tuần
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
 
-                  <View style={styles.row}>
-                    <View style={styles.flex}>
-                      <Text style={styles.smallLabel}>Từ (HH:mm)</Text>
+                      <View style={styles.daysRow}>
+                        {DAYS.map((d) => {
+                          const active = rule.dayOfWeek.includes(d.v);
+                          return (
+                            <Pressable
+                              key={d.v}
+                              style={[
+                                styles.dayChip,
+                                active && styles.chipActive,
+                              ]}
+                              onPress={() => toggleRuleDay(idx, d.v)}
+                            >
+                              <Text
+                                style={[
+                                  styles.dayChipText,
+                                  active && styles.chipTextActive,
+                                ]}
+                              >
+                                {d.l}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+
+                    <View style={styles.sectionBlock}>
+                      <Text style={styles.smallLabel}>Khung giờ áp dụng</Text>
+                      <View style={styles.timeRangeRow}>
+                        <View style={styles.timeStepper}>
+                          <Pressable
+                            style={styles.timeStepBtn}
+                            onPress={() =>
+                              updateRule(idx, {
+                                startTime: shiftHalfHour(rule.startTime, -30),
+                              })
+                            }
+                          >
+                            <Ionicons name="remove" size={14} color="#334155" />
+                          </Pressable>
+                          <TextInput
+                            style={styles.timeInput}
+                            value={rule.startTime}
+                            onChangeText={(v) =>
+                              updateRule(idx, { startTime: v })
+                            }
+                            placeholder="06:00"
+                            textAlign="center"
+                          />
+                          <Pressable
+                            style={styles.timeStepBtn}
+                            onPress={() =>
+                              updateRule(idx, {
+                                startTime: shiftHalfHour(rule.startTime, 30),
+                              })
+                            }
+                          >
+                            <Ionicons name="add" size={14} color="#334155" />
+                          </Pressable>
+                        </View>
+
+                        <Ionicons
+                          name="arrow-forward"
+                          size={16}
+                          color="#94A3B8"
+                        />
+
+                        <View style={styles.timeStepper}>
+                          <Pressable
+                            style={styles.timeStepBtn}
+                            onPress={() =>
+                              updateRule(idx, {
+                                endTime: shiftHalfHour(rule.endTime, -30),
+                              })
+                            }
+                          >
+                            <Ionicons name="remove" size={14} color="#334155" />
+                          </Pressable>
+                          <TextInput
+                            style={styles.timeInput}
+                            value={rule.endTime}
+                            onChangeText={(v) => updateRule(idx, { endTime: v })}
+                            placeholder="17:00"
+                            textAlign="center"
+                          />
+                          <Pressable
+                            style={styles.timeStepBtn}
+                            onPress={() =>
+                              updateRule(idx, {
+                                endTime: shiftHalfHour(rule.endTime, 30),
+                              })
+                            }
+                          >
+                            <Ionicons name="add" size={14} color="#334155" />
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+
+                    <View style={styles.sectionBlock}>
+                      <View style={styles.sectionLabelRow}>
+                        <Text style={styles.smallLabel}>Giá / giờ</Text>
+                        <Text style={styles.perSlotHint}>
+                          ≈ {formatPricePerSlot(rule.pricePerHour)} / ô 30 phút
+                        </Text>
+                      </View>
+                      <View style={styles.priceInputWrap}>
+                        <TextInput
+                          style={styles.priceInput}
+                          value={priceText}
+                          onChangeText={(v) => {
+                            const num = parseDigitsNumber(v);
+                            updateRule(idx, {
+                              pricePerHour: Number.isFinite(num) ? num : 0,
+                            });
+                          }}
+                          keyboardType="number-pad"
+                          placeholder="0"
+                          placeholderTextColor="#94A3B8"
+                        />
+                        <View style={styles.priceUnitBadge}>
+                          <Text style={styles.priceUnitText}>đ / giờ</Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    <View style={styles.sectionBlock}>
+                      <Text style={styles.smallLabel}>
+                        Tên khung (tuỳ chọn)
+                      </Text>
                       <TextInput
                         style={styles.input}
-                        value={rule.startTime}
-                        onChangeText={(v) => updateRule(idx, { startTime: v })}
-                        placeholder="06:00"
-                      />
-                    </View>
-                    <View style={styles.flex}>
-                      <Text style={styles.smallLabel}>Đến (HH:mm)</Text>
-                      <TextInput
-                        style={styles.input}
-                        value={rule.endTime}
-                        onChangeText={(v) => updateRule(idx, { endTime: v })}
-                        placeholder="17:00"
+                        value={rule.label ?? ""}
+                        onChangeText={(v) => updateRule(idx, { label: v })}
+                        placeholder="VD: Giờ vàng buổi tối"
+                        placeholderTextColor="#94A3B8"
                       />
                     </View>
                   </View>
-
-                  <Text style={styles.smallLabel}>Giá / giờ (VNĐ)</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={String(rule.pricePerHour)}
-                    onChangeText={(v) => {
-                      const num = Number(v.replace(/[^0-9]/g, ""));
-                      updateRule(idx, {
-                        pricePerHour: Number.isFinite(num) ? num : 0,
-                      });
-                    }}
-                    keyboardType="number-pad"
-                  />
-
-                  <Text style={styles.smallLabel}>Nhãn hiển thị</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={rule.label ?? ""}
-                    onChangeText={(v) => updateRule(idx, { label: v })}
-                    placeholder="VD: Giờ vàng (T2-T6)"
-                  />
-                </View>
-              ))}
+                );
+              })}
 
               <Pressable
                 style={styles.addBtn}
@@ -748,7 +948,7 @@ export default function OwnerPitchManageScreen() {
                   ])
                 }
               >
-                <Text style={styles.addBtnText}>＋ Thêm khung giá</Text>
+                <Text style={styles.addBtnText}>＋ Thêm khung giá mới</Text>
               </Pressable>
             </ScrollView>
 
@@ -944,12 +1144,36 @@ const styles = StyleSheet.create({
   switchLabel: { fontSize: 12, fontWeight: "700", color: "#475569" },
   rulesPreview: {
     backgroundColor: "#F8FAFC",
-    borderRadius: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
     padding: 10,
-    gap: 3,
+    gap: 6,
   },
-  ruleLine: { fontSize: 12, color: "#334155" },
-  rulePrice: { fontWeight: "800", color: "#0F8A43" },
+  rulePreviewRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+  },
+  rulePreviewLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+  },
+  rulePreviewDays: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#334155",
+    backgroundColor: "#E2E8F0",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    overflow: "hidden",
+  },
+  rulePreviewTime: { fontSize: 12.5, color: "#475569", fontWeight: "600" },
+  rulePrice: { fontSize: 13, fontWeight: "800", color: "#0F8A43" },
   warnText: { fontSize: 12, fontWeight: "700", color: "#B45309" },
   linkText: { fontSize: 12, color: "#5B21B6", fontWeight: "600" },
   actionsRow: { flexDirection: "row", gap: 8, marginTop: 2 },
@@ -978,12 +1202,34 @@ const styles = StyleSheet.create({
   modalHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
+    alignItems: "flex-start",
+    gap: 10,
   },
-  modalTitle: { fontSize: 17, fontWeight: "800", color: "#14201A" },
-  closeIcon: { fontSize: 18, fontWeight: "700", color: "#64748B", padding: 4 },
+  modalTitle: { fontSize: 17, fontWeight: "900", color: "#14201A" },
+  modalSub: { fontSize: 12, color: "#64748B", marginTop: 2 },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "#F1F5F9",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  presetSection: {
+    backgroundColor: "#F0FDF4",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    padding: 10,
+    gap: 6,
+  },
+  presetSectionLabel: {
+    fontSize: 11.5,
+    fontWeight: "800",
+    color: "#166534",
+  },
   label: { fontSize: 13, fontWeight: "700", color: "#334155", marginTop: 4 },
-  smallLabel: { fontSize: 11, fontWeight: "700", color: "#475569", marginTop: 4 },
+  smallLabel: { fontSize: 11.5, fontWeight: "800", color: "#475569" },
   input: {
     borderWidth: 1,
     borderColor: "#CBD5E1",
@@ -994,7 +1240,6 @@ const styles = StyleSheet.create({
     color: "#14201A",
     backgroundColor: "#FFFFFF",
   },
-  row: { flexDirection: "row", gap: 8 },
   chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: {
     borderWidth: 1,
@@ -1008,49 +1253,163 @@ const styles = StyleSheet.create({
   chipText: { fontSize: 12, fontWeight: "700", color: "#475569" },
   chipTextActive: { color: "#FFFFFF" },
   ruleEditor: {
-    backgroundColor: "#F8FAFC",
+    backgroundColor: "#FFFFFF",
     borderWidth: 1,
-    borderColor: "#E2E8F0",
-    borderRadius: 12,
-    padding: 12,
-    gap: 6,
+    borderColor: "#DCE5DF",
+    borderRadius: 14,
+    padding: 13,
+    gap: 11,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 1,
   },
   ruleEditorTop: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    paddingBottom: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: "#EEF2F0",
+    gap: 8,
   },
-  ruleEditorTitle: { fontSize: 13, fontWeight: "800", color: "#14201A" },
+  ruleTitleGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flex: 1,
+  },
+  ruleIndexBadge: {
+    backgroundColor: "#0F8A43",
+    borderRadius: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  ruleIndexText: { fontSize: 11, fontWeight: "900", color: "#FFFFFF" },
+  ruleSummaryLive: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#334155",
+    flexShrink: 1,
+  },
+  deleteIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: "#FEF2F2",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sectionBlock: { gap: 6 },
+  sectionLabelRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+  },
   presetBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
     borderWidth: 1,
     borderColor: "#86EFAC",
-    backgroundColor: "#F0FDF4",
+    backgroundColor: "#FFFFFF",
     borderRadius: 999,
     paddingHorizontal: 11,
     paddingVertical: 6,
   },
   presetBtnText: { fontSize: 11.5, fontWeight: "700", color: "#166534" },
-  quickDayGroup: { flexDirection: "row", alignItems: "center", gap: 6 },
+  quickDayGroup: { flexDirection: "row", alignItems: "center", gap: 5 },
   quickDayBtn: {
     borderWidth: 1,
     borderColor: "#CBD5E1",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    backgroundColor: "#F8FAFC",
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
-  quickDayText: { fontSize: 10, fontWeight: "700", color: "#475569" },
-  deleteText: { fontSize: 12, fontWeight: "700", color: "#DC2626" },
-  daysRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  quickDayBtnActive: {
+    borderColor: "#0F8A43",
+    backgroundColor: "#E6F5EC",
+  },
+  quickDayText: { fontSize: 10.5, fontWeight: "700", color: "#475569" },
+  quickDayTextActive: { color: "#0A6631", fontWeight: "800" },
+  daysRow: { flexDirection: "row", gap: 5 },
   dayChip: {
+    flex: 1,
     borderWidth: 1,
     borderColor: "#CBD5E1",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 8,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    backgroundColor: "#F8FAFC",
+    borderRadius: 9,
+    paddingVertical: 7,
+    alignItems: "center",
   },
-  dayChipText: { fontSize: 11, fontWeight: "700", color: "#334155" },
+  dayChipText: { fontSize: 11.5, fontWeight: "700", color: "#334155" },
+  timeRangeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 6,
+  },
+  timeStepper: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    borderRadius: 10,
+    backgroundColor: "#F8FAFC",
+    overflow: "hidden",
+  },
+  timeStepBtn: {
+    width: 30,
+    height: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#EEF2F0",
+  },
+  timeInput: {
+    flex: 1,
+    height: 38,
+    fontSize: 13.5,
+    fontWeight: "800",
+    color: "#14201A",
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 4,
+  },
+  perSlotHint: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: "#0F8A43",
+  },
+  priceInputWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 1.5,
+    borderColor: "#86EFAC",
+    borderRadius: 11,
+    backgroundColor: "#FFFFFF",
+    overflow: "hidden",
+  },
+  priceInput: {
+    flex: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    fontSize: 17,
+    fontWeight: "900",
+    color: "#0A6631",
+    fontVariant: ["tabular-nums"],
+  },
+  priceUnitBadge: {
+    backgroundColor: "#F0FDF4",
+    borderLeftWidth: 1,
+    borderLeftColor: "#BBF7D0",
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    justifyContent: "center",
+  },
+  priceUnitText: { fontSize: 12.5, fontWeight: "800", color: "#166534" },
   modalActions: { flexDirection: "row", gap: 10, marginTop: 6 },
   cancelBtn: {
     flex: 1,

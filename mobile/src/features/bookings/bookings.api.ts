@@ -3,6 +3,7 @@ import type {
   BookingDetail,
   BookingListItem,
   BookingStatus,
+  CheckInQrInfo,
   HoldBookingResponse,
   InitiatePaymentResponse,
   MockConfirmPaymentResponse,
@@ -55,19 +56,41 @@ export async function getBookingByIdApi(id: string): Promise<BookingDetail> {
   return data.booking;
 }
 
-export async function cancelHoldBookingApi(id: string): Promise<BookingDetail> {
+export async function getCheckInQrApi(id: string): Promise<CheckInQrInfo> {
+  const { data } = await api.get<{ checkInQr: CheckInQrInfo }>(
+    `/bookings/${id}/check-in-qr`,
+  );
+  return data.checkInQr;
+}
+
+export async function cancelHoldBookingApi(
+  id: string,
+  reason?: string,
+): Promise<BookingDetail> {
   const { data } = await api.post<{ booking: BookingDetail }>(
     `/bookings/${id}/cancel`,
+    reason?.trim() ? { reason: reason.trim() } : {},
   );
   return data.booking;
 }
 
 export async function initiateBookingPaymentApi(
   bookingId: string,
-  provider: PaymentProvider = "MOCK",
+  provider: PaymentProvider = "VIETQR",
 ): Promise<InitiatePaymentResponse> {
   const { data } = await api.post<InitiatePaymentResponse>(
     `/bookings/${bookingId}/pay`,
+    { provider },
+  );
+  return data;
+}
+
+export async function initiateRemainingPaymentApi(
+  bookingId: string,
+  provider: "VIETQR" | "MOMO",
+): Promise<InitiatePaymentResponse> {
+  const { data } = await api.post<InitiatePaymentResponse>(
+    `/bookings/${bookingId}/pay-remaining`,
     { provider },
   );
   return data;

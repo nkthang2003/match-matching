@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useMemo } from "react";
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { PresetAvatar } from "@/components/ui/preset-avatar";
 import { listChatRoomsApi } from "@/features/chat/chat.api";
 import { listMyMatchesApi } from "@/features/matches/matches.api";
 import { getApiErrorMessage } from "@/services/api";
@@ -44,7 +45,17 @@ export default function ChatTabScreen() {
         const internal = item.match.mode === "INTERNAL";
         const hasPickup = pickupMatchIds.has(item.matchId);
         return <Pressable style={({ pressed }) => [styles.card, pressed && styles.pressed]} onPress={() => router.push({ pathname: "/chat/[roomId]", params: { roomId: item.id } })}>
-          <View style={[styles.avatar, internal ? styles.internalAvatar : styles.versusAvatar]}><Text style={styles.avatarText}>{internal ? "🏃" : "⚽"}</Text></View>
+          {item.match.hostTeam?.logoUrl ? (
+            <PresetAvatar
+              value={item.match.hostTeam.logoUrl}
+              fallbackText={item.match.hostTeam.name}
+              size={46}
+              defaultBg={internal ? "#F3E8FF" : "#E6F5EC"}
+              defaultTextColor={internal ? "#7E22CE" : "#0F8A43"}
+            />
+          ) : (
+            <View style={[styles.avatar, internal ? styles.internalAvatar : styles.versusAvatar]}><Text style={styles.avatarText}>{internal ? "🏃" : "⚽"}</Text></View>
+          )}
           <View style={styles.body}>
             <View style={styles.topRow}>
               <View style={styles.badges}><View style={[styles.typeBadge, internal ? styles.internalBadge : styles.versusBadge]}><Text style={[styles.typeBadgeText, internal ? styles.internalBadgeText : styles.versusBadgeText]}>{matchModeLabel(item.match.mode)}</Text></View>{hasPickup ? <View style={styles.pickupBadge}><Text style={styles.pickupBadgeText}>Có tuyển vãng lai</Text></View> : null}</View>
@@ -52,7 +63,12 @@ export default function ChatTabScreen() {
             </View>
             <Text style={styles.title} numberOfLines={1}>{roomTitle(item)}</Text>
             <Text style={styles.preview} numberOfLines={1}>{item.lastMessage ? `${item.lastMessage.sender.fullName}: ${item.lastMessage.content}` : internal ? "Trao đổi để tổ chức trận nội bộ" : "Trao đổi chung cho trận đấu"}</Text>
-            <Text style={styles.meta} numberOfLines={1}>{item.match.booking?.pitch.name ?? "Chưa gắn sân"} · {item._count.messages} tin nhắn</Text>
+            <Text style={styles.meta} numberOfLines={1}>
+              {item.match.booking
+                ? `${item.match.booking.pitch.complex.name} · ${item.match.booking.pitch.name}`
+                : "Chưa gắn sân"}{" "}
+              · {item._count.messages} tin nhắn
+            </Text>
           </View>
         </Pressable>;
       }}

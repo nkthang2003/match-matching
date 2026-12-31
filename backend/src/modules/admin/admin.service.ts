@@ -6,6 +6,7 @@ import {
   MatchStatus,
   PickupPostStatus,
   Prisma,
+  RefundStatus,
   UserRole,
   UserStatus,
 } from "@prisma/client";
@@ -17,6 +18,10 @@ import {
   toVnDateString,
   vnDateTimeFromMinutes,
 } from "../../utils/vn-time";
+import {
+  createNotificationInTx,
+  emitNotification,
+} from "../notifications/notifications.emitter";
 import type {
   AdminCreateComplexInput,
   AdminCreatePitchInput,
@@ -26,6 +31,7 @@ import type {
   AdminListMatchesQuery,
   AdminListUsersQuery,
   AdminReplacePricingRulesInput,
+  AdminUpdateBookingRefundInput,
   AdminUpdateComplexInput,
   AdminUpdatePitchInput,
   AdminUpdateUserInput,
@@ -180,6 +186,7 @@ export async function listAdminComplexes(query: AdminListComplexesQuery) {
     ...(query.district
       ? { district: { contains: query.district, mode: "insensitive" } }
       : {}),
+    ...(query.ownerId ? { ownerId: query.ownerId } : {}),
     ...(query.search
       ? {
           OR: [
@@ -285,6 +292,22 @@ export async function updateAdminComplex(
       "INVALID_OPERATING_HOURS",
     );
   }
+  if (input.ownerId !== undefined) {
+    const nextOwner = await prisma.user.findUnique({
+      where: { id: input.ownerId },
+      select: { id: true, role: true, status: true },
+    });
+    if (!nextOwner) {
+      throw new AppError(404, "Không tìm thấy chủ sân đã chọn", "NOT_FOUND");
+    }
+    if (nextOwner.role !== UserRole.OWNER) {
+      throw new AppError(
+        400,
+        "Người quản lý cụm sân phải có vai trò Chủ sân (OWNER)",
+        "INVALID_OWNER_ROLE",
+      );
+    }
+  }
   let nextLat = input.lat;
   let nextLng = input.lng;
   if (input.googleMapsUrl) {
@@ -303,6 +326,7 @@ export async function updateAdminComplex(
   return prisma.pitchComplex.update({
     where: { id: complexId },
     data: {
+      ...(input.ownerId !== undefined ? { ownerId: input.ownerId } : {}),
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.address !== undefined ? { address: input.address } : {}),
       ...(input.district !== undefined ? { district: input.district } : {}),
@@ -334,6 +358,13 @@ export async function createAdminComplex(input: AdminCreateComplexInput) {
   });
   if (!owner) {
     throw new AppError(404, "Không tìm thấy chủ sân đã chọn", "NOT_FOUND");
+  }
+  if (owner.role !== UserRole.OWNER) {
+    throw new AppError(
+      400,
+      "Người quản lý cụm sân phải có vai trò Chủ sân (OWNER)",
+      "INVALID_OWNER_ROLE",
+    );
   }
 
   const seenNames = new Set<string>();
@@ -882,10 +913,39 @@ export async function updateAdminUser(
 ) {
   const target = await prisma.user.findUnique({
     where: { id: userId },
-    include: { playerProfile: { select: { reliabilityScore: true } } },
+    include: {
+      playerProfile: { select: { reliabilityScore: true } },
+      _count: { select: { ownedComplexes: true } },
+    },
   });
   if (!target) {
     throw new AppError(404, "Không tìm thấy người dùng", "NOT_FOUND");
+  }
+
+  if (
+    input.role !== undefined &&
+    input.role !== UserRole.OWNER &&
+    target._count.ownedComplexes > 0
+  ) {
+    throw new AppError(
+      409,
+      `Chủ sân này đang quản lý ${target._count.ownedComplexes} cụm sân. Hãy chuyển chủ sân cho các cụm sân trước khi đổi vai trò.`,
+      "OWNER_HAS_COMPLEXES",
+    );
+  }
+
+  if (input.phone && input.phone !== target.phone) {
+    const existingPhone = await prisma.user.findUnique({
+      where: { phone: input.phone },
+      select: { id: true },
+    });
+    if (existingPhone && existingPhone.id !== target.id) {
+      throw new AppError(
+        409,
+        "Số điện thoại này đã được tài khoản khác sử dụng",
+        "PHONE_EXISTS",
+      );
+    }
   }
 
   if (target.id === adminId) {
@@ -932,6 +992,8 @@ export async function updateAdminUser(
     return tx.user.update({
       where: { id: target.id },
       data: {
+        ...(input.fullName !== undefined ? { fullName: input.fullName } : {}),
+        ...(input.phone !== undefined ? { phone: input.phone } : {}),
         ...(input.role !== undefined ? { role: input.role } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
       },
@@ -948,6 +1010,59 @@ export async function updateAdminUser(
       },
     });
   });
+}
+
+export async function deleteAdminUser(userId: string, adminId: string) {
+  if (userId === adminId) {
+    throw new AppError(
+      400,
+      "Không thể tự xóa tài khoản admin đang đăng nhập",
+      "CANNOT_DELETE_SELF",
+    );
+  }
+
+  const target = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      fullName: true,
+      email: true,
+      _count: {
+        select: {
+          ownedComplexes: true,
+          bookings: true,
+          createdMatches: true,
+          captainedTeams: true,
+        },
+      },
+    },
+  });
+  if (!target) {
+    throw new AppError(404, "Không tìm thấy người dùng", "NOT_FOUND");
+  }
+
+  if (target._count.ownedComplexes > 0) {
+    throw new AppError(
+      409,
+      `Không thể xóa "${target.fullName}" vì đang quản lý ${target._count.ownedComplexes} cụm sân. Hãy chuyển chủ sân cho các cụm sân đó trước.`,
+      "OWNER_HAS_COMPLEXES",
+    );
+  }
+
+  if (
+    target._count.bookings > 0 ||
+    target._count.createdMatches > 0 ||
+    target._count.captainedTeams > 0
+  ) {
+    throw new AppError(
+      409,
+      `Không thể xóa tài khoản "${target.fullName}" vì đã có dữ liệu đơn đặt sân, kèo đấu hoặc đang làm đội trưởng. Hãy dùng chức năng Khóa tài khoản thay thế.`,
+      "USER_HAS_ACTIVE_DATA",
+    );
+  }
+
+  await prisma.user.delete({ where: { id: target.id } });
+  return { id: target.id, email: target.email, fullName: target.fullName };
 }
 
 export async function listAdminMatches(query: AdminListMatchesQuery) {
@@ -1078,6 +1193,7 @@ export async function listAdminBookings(query: AdminListBookingsQuery) {
   const where: Prisma.BookingWhereInput = {
     ...(query.status ? { status: query.status } : {}),
     ...(query.source ? { source: query.source } : {}),
+    ...(query.refundStatus ? { refundStatus: query.refundStatus } : {}),
     ...(query.complexId ? { pitch: { complexId: query.complexId } } : {}),
     ...(query.date
       ? {
@@ -1139,4 +1255,73 @@ export async function listAdminBookings(query: AdminListBookingsQuery) {
       totalPages: Math.ceil(total / query.limit),
     },
   };
+}
+
+export async function updateAdminBookingRefund(
+  bookingId: string,
+  input: AdminUpdateBookingRefundInput,
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE`;
+
+    const booking = await tx.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        pitch: { include: { complex: { select: { name: true } } } },
+      },
+    });
+    if (!booking) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+    if (booking.status !== BookingStatus.CANCELLED) {
+      throw new AppError(
+        400,
+        "Chỉ xử lý hoàn tiền cho đơn đã hủy",
+        "BOOKING_NOT_CANCELLED",
+      );
+    }
+    if (booking.refundStatus !== RefundStatus.PENDING) {
+      throw new AppError(
+        400,
+        "Đơn này không còn ở trạng thái chờ hoàn tiền",
+        "REFUND_NOT_PENDING",
+      );
+    }
+
+    const noteSuffix = input.note?.trim()
+      ? `${booking.cancelReason ? `${booking.cancelReason} | ` : ""}Admin: ${input.note.trim()}`
+      : booking.cancelReason;
+
+    const updated = await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        refundStatus: input.refundStatus,
+        refundedAt:
+          input.refundStatus === RefundStatus.COMPLETED ? new Date() : null,
+        cancelReason: noteSuffix,
+      },
+    });
+
+    const notification = await createNotificationInTx(tx, {
+      userId: booking.userId,
+      type:
+        input.refundStatus === RefundStatus.COMPLETED
+          ? "BOOKING_REFUNDED"
+          : "BOOKING_REFUND_REJECTED",
+      title:
+        input.refundStatus === RefundStatus.COMPLETED
+          ? "Đã hoàn tiền cọc"
+          : "Từ chối hoàn tiền cọc",
+      body:
+        input.refundStatus === RefundStatus.COMPLETED
+          ? `Admin đã hoàn ${booking.refundAmount.toLocaleString("vi-VN")}đ (${booking.refundPercent}%) cho đơn ${booking.bookingCode} tại ${booking.pitch.complex.name}.`
+          : `Yêu cầu hoàn tiền đơn ${booking.bookingCode} bị từ chối.${input.note?.trim() ? ` Lý do: ${input.note.trim()}` : ""}`,
+      data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+    });
+
+    return { booking: updated, notification };
+  });
+
+  emitNotification(result.notification);
+  return result.booking;
 }

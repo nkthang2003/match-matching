@@ -1,6 +1,8 @@
 import { api } from "@/services/api";
 import type {
+  AttendanceResponse,
   CreateMatchPayload,
+  MatchAttendanceData,
   MatchItem,
   MatchMode,
   MatchRequest,
@@ -52,4 +54,14 @@ export async function decideMatchRequestApi(id: string, requestId: string, actio
 }
 export async function withdrawMatchRequestApi(id: string, requestId: string): Promise<void> {
   await api.post(`/matches/${id}/requests/${requestId}/withdraw`);
+}
+export async function getMatchAttendanceApi(id: string): Promise<MatchAttendanceData> {
+  const { data } = await api.get<MatchAttendanceData>(`/matches/${id}/attendance`);
+  return data;
+}
+export async function submitMatchAttendanceApi(
+  id: string,
+  payload: { teamId: string; response: AttendanceResponse },
+): Promise<void> {
+  await api.put(`/matches/${id}/attendance`, payload);
 }

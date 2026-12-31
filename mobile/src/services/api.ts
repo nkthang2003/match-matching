@@ -133,8 +133,21 @@ export function getApiErrorMessage(
 ): string {
   if (isAxiosError(err)) {
     const data = err.response?.data as
-      | { message?: string; error?: { message?: string } }
+      | {
+          message?: string;
+          details?: { path?: string; message?: string }[];
+          error?: {
+            message?: string;
+            details?: { path?: string; message?: string }[];
+          };
+        }
       | undefined;
+    const firstDetail =
+      data?.error?.details?.find((d) => d?.message?.trim())?.message ??
+      data?.details?.find((d) => d?.message?.trim())?.message;
+    if (typeof firstDetail === "string" && firstDetail.trim()) {
+      return firstDetail.trim();
+    }
     if (typeof data?.message === "string" && data.message.trim()) {
       return data.message;
     }

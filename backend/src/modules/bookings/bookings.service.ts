@@ -11,13 +11,27 @@ import {
   BookingSlotStatus,
   BookingSource,
   BookingStatus,
+  MatchRequestStatus,
+  MatchStatus,
   PaymentProvider,
   PaymentStatus,
+  PickupApplicationStatus,
+  PickupPostStatus,
   Prisma,
+  RefundStatus,
   UserRole,
 } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/app-error";
+import { calculateCancellationRefund } from "../../utils/cancellation-policy";
+import {
+  generateDynamicCheckInQr,
+  isDynamicCheckInQrPayload,
+  parseDynamicCheckInQr,
+  verifyDynamicCheckInQr,
+} from "../../utils/checkin-qr";
+import { buildMomoQrPayload, getMomoQrConfig } from "../../utils/momo-qr";
+import { buildVietQrPayload, getVietQrBankConfig } from "../../utils/vietqr";
 import {
   calculatePriceForRange,
   getVnMinutesOfDay,
@@ -30,6 +44,7 @@ import type {
   ListMyBookingsQuery,
   MockConfirmPaymentInput,
   PayBookingInput,
+  PayRemainingInput,
 } from "./bookings.schema";
 
 const HOLD_MINUTES = 10;
@@ -328,6 +343,7 @@ export async function createHoldBooking(
       const linkedPitchIds = await getRelatedPitchIds(tx, pitch.id);
       const affectedPitchIds = [pitch.id, ...linkedPitchIds].sort();
 
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user:${userId}`}::text, 0))`;
       for (const pid of affectedPitchIds) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${pid}::text, 0))`;
       }
@@ -337,6 +353,47 @@ export async function createHoldBooking(
         startAt,
         endAt,
       });
+
+      const overlappingUserBooking = await tx.booking.findFirst({
+        where: {
+          userId,
+          source: { not: BookingSource.OWNER_BLOCK },
+          status: {
+            in: [
+              BookingStatus.HOLD,
+              BookingStatus.CONFIRMED,
+              BookingStatus.CHECKED_IN,
+            ],
+          },
+          startAt: { lt: endAt },
+          endAt: { gt: startAt },
+          OR: [
+            { status: { not: BookingStatus.HOLD } },
+            { holdExpiresAt: { gt: new Date() } },
+          ],
+        },
+        select: {
+          bookingCode: true,
+          status: true,
+          pitch: {
+            select: {
+              name: true,
+              complex: { select: { name: true } },
+            },
+          },
+        },
+      });
+      if (overlappingUserBooking) {
+        const kindLabel =
+          overlappingUserBooking.status === BookingStatus.HOLD
+            ? "giữ chỗ"
+            : "đặt sân";
+        throw new AppError(
+          409,
+          `Bạn đã có đơn ${kindLabel} (${overlappingUserBooking.pitch.complex.name} · ${overlappingUserBooking.pitch.name}) trùng khung giờ này nên không thể đặt thêm`,
+          "USER_BOOKING_TIME_CONFLICT",
+        );
+      }
 
       const holdExpiresAt = new Date(Date.now() + HOLD_MINUTES * 60 * 1000);
       const booking = await tx.booking.create({
@@ -473,6 +530,51 @@ export async function listMyBookings(
   };
 }
 
+function buildPaymentInstructions(
+  payment: { id: string; provider: PaymentProvider; amount: number },
+  bookingCode: string,
+) {
+  const bankConfig = getVietQrBankConfig();
+  const momoConfig = getMomoQrConfig();
+
+  const providerInstructions =
+    payment.provider === PaymentProvider.VIETQR
+      ? {
+          bankBin: bankConfig.bankBin,
+          bankName: bankConfig.bankName,
+          accountNo: bankConfig.accountNo,
+          accountName: bankConfig.accountName,
+          qrPayload: buildVietQrPayload({
+            bankBin: bankConfig.bankBin,
+            accountNo: bankConfig.accountNo,
+            amount: payment.amount,
+            transferContent: bookingCode,
+          }),
+        }
+      : payment.provider === PaymentProvider.MOMO
+        ? {
+            bankName: "Ví MoMo",
+            accountNo: momoConfig.phone,
+            accountName: momoConfig.accountName,
+            qrPayload: buildMomoQrPayload({
+              phone: momoConfig.phone,
+              accountName: momoConfig.accountName,
+              email: momoConfig.email,
+              amount: payment.amount,
+              transferContent: bookingCode,
+            }),
+          }
+        : {};
+
+  return {
+    provider: payment.provider,
+    amount: payment.amount,
+    transferContent: bookingCode,
+    ...providerInstructions,
+    mockConfirmEndpoint: `/api/v1/bookings/payments/${payment.id}/mock-confirm`,
+  };
+}
+
 export async function getBookingById(
   bookingId: string,
   requester: { id: string; role: UserRole },
@@ -512,10 +614,29 @@ export async function getBookingById(
     throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
   }
 
-  const canView =
-    booking.userId === requester.id ||
+  const isBooker = booking.userId === requester.id;
+  const isComplexOwnerOrAdmin =
     booking.pitch.complex.ownerId === requester.id ||
     requester.role === UserRole.ADMIN;
+  let isCaptainTeammate = false;
+  if (
+    !isBooker &&
+    !isComplexOwnerOrAdmin &&
+    booking.source !== BookingSource.OWNER_BLOCK &&
+    (booking.status === BookingStatus.CONFIRMED ||
+      booking.status === BookingStatus.CHECKED_IN)
+  ) {
+    const sharedTeam = await prisma.team.findFirst({
+      where: {
+        captainId: booking.userId,
+        members: { some: { userId: requester.id } },
+      },
+      select: { id: true },
+    });
+    isCaptainTeammate = Boolean(sharedTeam);
+  }
+
+  const canView = isBooker || isComplexOwnerOrAdmin || isCaptainTeammate;
 
   if (!canView) {
     throw new AppError(
@@ -525,16 +646,131 @@ export async function getBookingById(
     );
   }
 
-  return booking;
+  const canHavePendingInstructions =
+    (isBooker || isComplexOwnerOrAdmin) &&
+    (booking.status === BookingStatus.HOLD ||
+      booking.status === BookingStatus.CONFIRMED ||
+      booking.status === BookingStatus.CHECKED_IN ||
+      booking.status === BookingStatus.COMPLETED);
+
+  const latestPending = canHavePendingInstructions
+    ? booking.payments.find((p) => p.status === PaymentStatus.PENDING)
+    : undefined;
+
+  const canViewCheckInQr =
+    booking.status === BookingStatus.CONFIRMED &&
+    (booking.userId === requester.id || requester.role === UserRole.ADMIN);
+
+  const paidAmount = booking.payments
+    .filter((p) => p.status === PaymentStatus.SUCCEEDED)
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const refundPolicy =
+    booking.status === BookingStatus.CONFIRMED &&
+    booking.source === BookingSource.ONLINE &&
+    (booking.userId === requester.id || requester.role === UserRole.ADMIN)
+      ? calculateCancellationRefund(booking.startAt, paidAmount)
+      : null;
+
+  return {
+    ...booking,
+    qrToken: isCaptainTeammate && !isBooker && !isComplexOwnerOrAdmin ? undefined : booking.qrToken,
+    pendingPaymentInstructions: latestPending
+      ? buildPaymentInstructions(latestPending, booking.bookingCode)
+      : null,
+    checkInQr: canViewCheckInQr
+      ? generateDynamicCheckInQr(booking.id, booking.qrToken)
+      : null,
+    refundPolicy,
+  };
 }
 
-export async function cancelHoldBooking(bookingId: string, userId: string) {
-  return prisma.$transaction(async (tx) => {
+export async function getBookingCheckInQr(
+  bookingId: string,
+  requester: { id: string; role: UserRole },
+) {
+  const booking = await prisma.booking.findUnique({
+    where: { id: bookingId },
+    select: {
+      id: true,
+      userId: true,
+      status: true,
+      qrToken: true,
+    },
+  });
+
+  if (!booking) {
+    throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+  }
+  if (
+    booking.userId !== requester.id &&
+    requester.role !== UserRole.ADMIN
+  ) {
+    throw new AppError(
+      403,
+      "Chỉ người đặt sân mới có quyền xem mã QR check-in",
+      "FORBIDDEN",
+    );
+  }
+  if (booking.status !== BookingStatus.CONFIRMED) {
+    throw new AppError(
+      400,
+      "Chỉ đơn đã xác nhận mới có mã QR check-in",
+      "INVALID_BOOKING_STATUS",
+    );
+  }
+
+  return generateDynamicCheckInQr(booking.id, booking.qrToken);
+}
+
+export async function cancelHoldBooking(
+  bookingId: string,
+  userId: string,
+  reason?: string,
+) {
+  const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE`;
 
     const booking = await tx.booking.findUnique({
       where: { id: bookingId },
-      select: { id: true, userId: true, status: true },
+      include: {
+        pitch: {
+          include: {
+            complex: { select: { id: true, name: true, ownerId: true } },
+          },
+        },
+        payments: {
+          where: { status: PaymentStatus.SUCCEEDED },
+          select: { amount: true },
+        },
+        match: {
+          include: {
+            opponentTeam: { select: { captainId: true } },
+            requests: {
+              where: { status: MatchRequestStatus.PENDING },
+              include: {
+                team: { select: { captainId: true, name: true } },
+              },
+            },
+            pickupPost: {
+              include: {
+                applications: {
+                  where: {
+                    status: {
+                      in: [
+                        PickupApplicationStatus.PENDING,
+                        PickupApplicationStatus.WAITLISTED,
+                        PickupApplicationStatus.APPROVED,
+                      ],
+                    },
+                  },
+                  select: { id: true, userId: true },
+                },
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!booking) {
@@ -547,19 +783,78 @@ export async function cancelHoldBooking(bookingId: string, userId: string) {
         "FORBIDDEN",
       );
     }
-    if (booking.status !== BookingStatus.HOLD) {
+
+    const now = new Date();
+    const cleanReason = reason?.trim() || null;
+
+    if (booking.status === BookingStatus.HOLD) {
+      const updated = await tx.booking.update({
+        where: { id: booking.id },
+        data: {
+          status: BookingStatus.CANCELLED,
+          holdExpiresAt: null,
+          cancelledAt: now,
+          cancelReason: cleanReason,
+          refundStatus: RefundStatus.NONE,
+          refundAmount: 0,
+          refundPercent: 0,
+        },
+      });
+
+      await tx.bookingSlot.updateMany({
+        where: {
+          bookingId: booking.id,
+          status: { in: ACTIVE_SLOT_STATUSES },
+        },
+        data: { status: BookingSlotStatus.RELEASED },
+      });
+
+      await tx.payment.updateMany({
+        where: { bookingId: booking.id, status: PaymentStatus.PENDING },
+        data: {
+          status: PaymentStatus.FAILED,
+          rawPayload: { reason: "BOOKING_CANCELLED" },
+        },
+      });
+
+      return { booking: updated, notifications: [] };
+    }
+
+    if (booking.status !== BookingStatus.CONFIRMED) {
       throw new AppError(
         400,
-        "Chỉ có thể hủy trực tiếp đơn đang ở trạng thái giữ chỗ (HOLD)",
+        "Chỉ có thể hủy đơn đang giữ chỗ (HOLD) hoặc đã xác nhận (CONFIRMED)",
         "INVALID_BOOKING_STATUS",
       );
     }
+    if (booking.source !== BookingSource.ONLINE) {
+      throw new AppError(
+        400,
+        "Đơn đặt thủ công chỉ có thể hủy từ trang quản lý chủ sân",
+        "INVALID_BOOKING_SOURCE",
+      );
+    }
+    if (booking.startAt.getTime() <= now.getTime()) {
+      throw new AppError(
+        400,
+        "Đã đến hoặc qua giờ đá nên không thể hủy đơn",
+        "BOOKING_ALREADY_STARTED",
+      );
+    }
+
+    const paidAmount = booking.payments.reduce((sum, p) => sum + p.amount, 0);
+    const refund = calculateCancellationRefund(booking.startAt, paidAmount, now);
 
     const updated = await tx.booking.update({
       where: { id: booking.id },
       data: {
         status: BookingStatus.CANCELLED,
         holdExpiresAt: null,
+        cancelledAt: now,
+        cancelReason: cleanReason,
+        refundStatus: refund.refundStatus,
+        refundAmount: refund.refundAmount,
+        refundPercent: refund.refundPercent,
       },
     });
 
@@ -579,8 +874,131 @@ export async function cancelHoldBooking(bookingId: string, userId: string) {
       },
     });
 
-    return updated;
+    const notificationPayloads: Prisma.NotificationCreateManyInput[] = [];
+
+    // Tự hủy kèo đấu gắn với đơn (nếu còn hoạt động)
+    if (
+      booking.match &&
+      booking.match.status !== MatchStatus.CANCELLED &&
+      booking.match.status !== MatchStatus.COMPLETED
+    ) {
+      await tx.match.update({
+        where: { id: booking.match.id },
+        data: { status: MatchStatus.CANCELLED },
+      });
+
+      const pendingRequests = booking.match.requests ?? [];
+      if (pendingRequests.length > 0) {
+        await tx.matchRequest.updateMany({
+          where: {
+            matchId: booking.match.id,
+            status: MatchRequestStatus.PENDING,
+          },
+          data: { status: MatchRequestStatus.REJECTED },
+        });
+      }
+
+      const notifiedCaptains = new Set<string>();
+      if (booking.match.opponentTeam?.captainId) {
+        notifiedCaptains.add(booking.match.opponentTeam.captainId);
+        notificationPayloads.push({
+          userId: booking.match.opponentTeam.captainId,
+          type: "MATCH_CANCELLED",
+          title: "Kèo đấu đã bị hủy",
+          body: `Chủ kèo đã hủy đơn đặt sân ${booking.bookingCode} nên trận đấu đã tự động hủy.`,
+          data: { matchId: booking.match.id, bookingId: booking.id },
+        });
+      }
+
+      for (const reqItem of pendingRequests) {
+        const capId = reqItem.team.captainId;
+        if (capId !== booking.userId && !notifiedCaptains.has(capId)) {
+          notifiedCaptains.add(capId);
+          notificationPayloads.push({
+            userId: capId,
+            type: "MATCH_CANCELLED",
+            title: "Kèo đấu đã bị hủy",
+            body: `Chủ kèo đã hủy đơn đặt sân ${booking.bookingCode} nên lời mời của đội ${reqItem.team.name} đã tự động bị từ chối.`,
+            data: { matchId: booking.match.id, bookingId: booking.id },
+          });
+        }
+      }
+
+      if (booking.match.pickupPost) {
+        await tx.pickupPost.update({
+          where: { id: booking.match.pickupPost.id },
+          data: { status: PickupPostStatus.CLOSED },
+        });
+        for (const app of booking.match.pickupPost.applications) {
+          notificationPayloads.push({
+            userId: app.userId,
+            type: "MATCH_CANCELLED",
+            title: "Kèo đá vãng lai đã bị hủy",
+            body: `Đơn đặt sân ${booking.bookingCode} đã bị hủy nên buổi đá vãng lai không diễn ra.`,
+            data: {
+              matchId: booking.match.id,
+              pickupPostId: booking.match.pickupPost.id,
+            },
+          });
+        }
+      }
+    }
+
+    const refundText =
+      refund.refundAmount > 0
+        ? `Hoàn ${refund.refundPercent}% (${refund.refundAmount.toLocaleString("vi-VN")}đ) — đang chờ Admin xử lý hoàn tiền.`
+        : "Hủy sát giờ (< 8 giờ) nên không được hoàn tiền cọc.";
+
+    notificationPayloads.push(
+      {
+        userId: booking.userId,
+        type: "BOOKING_CANCELLED",
+        title: "Đã hủy đơn đặt sân",
+        body: `Đơn ${booking.bookingCode} tại ${booking.pitch.complex.name} đã được hủy. ${refundText}`,
+        data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+      },
+      {
+        userId: booking.pitch.complex.ownerId,
+        type: "BOOKING_CANCELLED",
+        title: "Khách đã hủy đơn đặt sân",
+        body: `Đơn ${booking.bookingCode} (${booking.pitch.name}) đã bị khách hủy. Khung giờ đã được mở trống lại.`,
+        data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+      },
+    );
+
+    if (refund.refundAmount > 0) {
+      const admins = await tx.user.findMany({
+        where: { role: UserRole.ADMIN },
+        select: { id: true },
+      });
+      for (const admin of admins) {
+        notificationPayloads.push({
+          userId: admin.id,
+          type: "REFUND_REQUESTED",
+          title: "Có yêu cầu hoàn cọc mới",
+          body: `Đơn ${booking.bookingCode} vừa hủy (${refund.refundPercent}%). Cần hoàn ${refund.refundAmount.toLocaleString("vi-VN")}đ.`,
+          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+        });
+      }
+    }
+
+    const notifications = await createNotificationsInTx(
+      tx,
+      notificationPayloads,
+    );
+
+    return {
+      booking: updated,
+      refund,
+      notifications,
+    };
   });
+
+  if (result.notifications.length > 0) {
+    emitNotifications(result.notifications);
+  }
+
+  return result.booking;
 }
 
 export async function initiateBookingPayment(
@@ -588,6 +1006,16 @@ export async function initiateBookingPayment(
   userId: string,
   input: PayBookingInput,
 ) {
+  if (
+    (input.provider as PaymentProvider) === PaymentProvider.CASH ||
+    (input.provider as PaymentProvider) === PaymentProvider.OTHER
+  ) {
+    throw new AppError(
+      400,
+      "Không hỗ trợ tiền mặt hoặc hình thức khác khi đặt cọc online.",
+      "METHOD_NOT_ALLOWED_FOR_DEPOSIT",
+    );
+  }
   const result = await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE
@@ -700,17 +1128,117 @@ export async function initiateBookingPayment(
     payment: result.payment,
     booking: result.booking,
     reused: result.reused,
-    paymentInstructions: {
-      provider: result.payment.provider,
-      amount: result.payment.amount,
-      transferContent: result.booking.bookingCode,
-      ...(result.payment.provider === PaymentProvider.VIETQR
-        ? {
-            qrPayload: `VIETQR|PITCHMATCH|${result.booking.bookingCode}|${result.payment.amount}`,
-          }
-        : {}),
-      mockConfirmEndpoint: `/api/v1/bookings/payments/${result.payment.id}/mock-confirm`,
-    },
+    paymentInstructions: buildPaymentInstructions(
+      result.payment,
+      result.booking.bookingCode,
+    ),
+  };
+}
+
+export async function initiateRemainingPayment(
+  bookingId: string,
+  userId: string,
+  input: PayRemainingInput,
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "bookings" WHERE id = ${bookingId}::uuid FOR UPDATE
+    `;
+    if (locked.length === 0) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+
+    const booking = await tx.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        payments: {
+          where: { status: PaymentStatus.SUCCEEDED },
+          select: { amount: true },
+        },
+      },
+    });
+
+    if (!booking) {
+      throw new AppError(404, "Không tìm thấy đơn đặt sân", "NOT_FOUND");
+    }
+    if (booking.userId !== userId) {
+      throw new AppError(
+        403,
+        "Bạn không có quyền thanh toán cho đơn đặt sân này",
+        "FORBIDDEN",
+      );
+    }
+    if (booking.source === BookingSource.OWNER_BLOCK) {
+      throw new AppError(
+        400,
+        "Không thể thanh toán cho khung giờ khóa sân thủ công",
+        "INVALID_BOOKING_SOURCE",
+      );
+    }
+    if (
+      booking.status !== BookingStatus.CONFIRMED &&
+      booking.status !== BookingStatus.CHECKED_IN &&
+      booking.status !== BookingStatus.COMPLETED
+    ) {
+      throw new AppError(
+        400,
+        "Chỉ có thể thanh toán phần còn lại khi đơn đã xác nhận cọc",
+        "INVALID_BOOKING_STATUS",
+      );
+    }
+
+    const paidAmount = booking.payments.reduce((sum, p) => sum + p.amount, 0);
+    const remainingAmount = Math.max(0, booking.totalAmount - paidAmount);
+    if (remainingAmount <= 0) {
+      throw new AppError(
+        409,
+        "Đơn đặt sân đã được thanh toán đủ",
+        "ALREADY_PAID_IN_FULL",
+      );
+    }
+
+    const existingCandidates = await tx.payment.findMany({
+      where: {
+        bookingId: booking.id,
+        provider: input.provider,
+        status: PaymentStatus.PENDING,
+        amount: remainingAmount,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    const existingPending = existingCandidates.find((p) => {
+      const raw = p.rawPayload as Record<string, unknown> | null;
+      return raw?.phase === "REMAINING_ONLINE";
+    });
+
+    const payment =
+      existingPending ??
+      (await tx.payment.create({
+        data: {
+          bookingId: booking.id,
+          amount: remainingAmount,
+          provider: input.provider,
+          providerTxnId: `PMREM-${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
+          status: PaymentStatus.PENDING,
+          rawPayload: { phase: "REMAINING_ONLINE" },
+        },
+      }));
+
+    return {
+      reused: Boolean(existingPending),
+      payment,
+      booking,
+    };
+  });
+
+  return {
+    payment: result.payment,
+    booking: result.booking,
+    reused: result.reused,
+    paymentInstructions: buildPaymentInstructions(
+      result.payment,
+      result.booking.bookingCode,
+    ),
   };
 }
 
@@ -787,12 +1315,16 @@ export async function confirmMockPayment(
 
     const now = new Date();
 
+    const existingRaw = payment.rawPayload as Record<string, unknown> | null;
+    const isRemainingOnline = existingRaw?.phase === "REMAINING_ONLINE";
+
     if (input.outcome === "FAILED") {
       const failedPayment = await tx.payment.update({
         where: { id: payment.id },
         data: {
           status: PaymentStatus.FAILED,
           rawPayload: {
+            ...(isRemainingOnline ? { phase: "REMAINING_ONLINE" } : {}),
             mock: true,
             outcome: "FAILED",
             note: input.note ?? null,
@@ -803,6 +1335,117 @@ export async function confirmMockPayment(
         kind: "FAILED" as const,
         payment: failedPayment,
         booking,
+      };
+    }
+
+    if (isRemainingOnline) {
+      const allowedRemainingStatuses: BookingStatus[] = [
+        BookingStatus.CONFIRMED,
+        BookingStatus.CHECKED_IN,
+        BookingStatus.COMPLETED,
+      ];
+      if (!allowedRemainingStatuses.includes(booking.status)) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            status: PaymentStatus.REFUNDED,
+            paidAt: now,
+            rawPayload: {
+              phase: "REMAINING_ONLINE",
+              mock: true,
+              outcome: "SUCCEEDED",
+              refundReason: "BOOKING_STATUS_INVALID",
+              previousBookingStatus: booking.status,
+            },
+          },
+        });
+
+        const notification = await createNotificationInTx(tx, {
+          userId: booking.userId,
+          type: "PAYMENT_REFUNDED",
+          title: "Giao dịch đã được đánh dấu hoàn tiền",
+          body: `Đơn ${booking.bookingCode} không còn ở trạng thái cho phép thanh toán phần còn lại.`,
+          data: { bookingId: booking.id, paymentId: payment.id },
+        });
+
+        return { kind: "AUTO_REFUNDED" as const, notification };
+      }
+
+      const confirmedPayment = await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: PaymentStatus.SUCCEEDED,
+          paidAt: now,
+          rawPayload: {
+            phase: "REMAINING_ONLINE",
+            mock: true,
+            outcome: "SUCCEEDED",
+            note: input.note ?? null,
+          },
+        },
+      });
+
+      await tx.payment.updateMany({
+        where: {
+          bookingId: booking.id,
+          id: { not: payment.id },
+          status: PaymentStatus.PENDING,
+        },
+        data: {
+          status: PaymentStatus.FAILED,
+          rawPayload: { reason: "REPLACED_BY_SUCCEEDED_PAYMENT" },
+        },
+      });
+
+      const methodLabel =
+        confirmedPayment.provider === PaymentProvider.MOMO
+          ? "MoMo"
+          : confirmedPayment.provider === PaymentProvider.VIETQR
+            ? "VietQR"
+            : confirmedPayment.provider;
+
+      const notifications = await createNotificationsInTx(tx, [
+        {
+          userId: booking.userId,
+          type: "BOOKING_PAYMENT_COLLECTED",
+          title: "Đã thanh toán phần còn lại",
+          body: `Bạn đã thanh toán ${confirmedPayment.amount.toLocaleString("vi-VN")}đ qua ${methodLabel} cho đơn ${booking.bookingCode}.`,
+          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+        },
+        {
+          userId: booking.pitch.complex.ownerId,
+          type: "BOOKING_REMAINING_PAID",
+          title: "Khách đã thanh toán phần còn lại",
+          body: `Đơn ${booking.bookingCode} (${booking.pitch.name}) vừa nhận ${confirmedPayment.amount.toLocaleString("vi-VN")}đ qua ${methodLabel}. Hệ thống đã tự cập nhật.`,
+          data: { bookingId: booking.id, bookingCode: booking.bookingCode },
+        },
+      ]);
+
+      const refreshedBooking = await tx.booking.findUniqueOrThrow({
+        where: { id: booking.id },
+        include: {
+          pitch: {
+            include: {
+              complex: {
+                select: { id: true, name: true, address: true, district: true },
+              },
+            },
+          },
+          slots: {
+            include: {
+              pitch: { select: { id: true, name: true, pitchType: true } },
+            },
+            orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
+          },
+          payments: { orderBy: { createdAt: "desc" } },
+        },
+      });
+
+      return {
+        kind: "SUCCEEDED" as const,
+        payment: confirmedPayment,
+        booking: refreshedBooking,
+        notifications,
       };
     }
 
@@ -974,12 +1617,30 @@ export async function checkInBooking(
   input: CheckInBookingInput,
 ) {
   return prisma.$transaction(async (tx) => {
-    const candidate = await tx.booking.findUnique({
-      where: input.qrToken
-        ? { qrToken: input.qrToken }
-        : { bookingCode: input.bookingCode! },
-      select: { id: true },
-    });
+    const rawQr = input.qrToken?.trim();
+    const isDynamic = Boolean(rawQr && isDynamicCheckInQrPayload(rawQr));
+    const parsedDynamic =
+      isDynamic && rawQr ? parseDynamicCheckInQr(rawQr) : null;
+
+    if (isDynamic && !parsedDynamic) {
+      throw new AppError(
+        400,
+        "Mã QR check-in không hợp lệ",
+        "INVALID_CHECK_IN_QR",
+      );
+    }
+
+    const candidate = parsedDynamic
+      ? await tx.booking.findUnique({
+          where: { id: parsedDynamic.bookingId },
+          select: { id: true, qrToken: true },
+        })
+      : await tx.booking.findUnique({
+          where: rawQr
+            ? { qrToken: rawQr }
+            : { bookingCode: input.bookingCode! },
+          select: { id: true, qrToken: true },
+        });
 
     if (!candidate) {
       throw new AppError(
@@ -987,6 +1648,27 @@ export async function checkInBooking(
         "Không tìm thấy đơn đặt sân khớp mã QR",
         "NOT_FOUND",
       );
+    }
+
+    if (parsedDynamic) {
+      const checkResult = verifyDynamicCheckInQr(
+        parsedDynamic,
+        candidate.qrToken,
+      );
+      if (checkResult === "EXPIRED") {
+        throw new AppError(
+          400,
+          "Mã QR check-in đã hết hạn (quá 2 phút), vui lòng yêu cầu khách làm mới mã",
+          "CHECK_IN_QR_EXPIRED",
+        );
+      }
+      if (checkResult !== "VALID") {
+        throw new AppError(
+          400,
+          "Mã QR check-in không hợp lệ",
+          "INVALID_CHECK_IN_QR",
+        );
+      }
     }
 
     await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${candidate.id}::uuid FOR UPDATE`;
@@ -1071,6 +1753,7 @@ export async function checkInBooking(
           },
           orderBy: [{ isLinkedBlock: "asc" }, { pitch: { name: "asc" } }],
         },
+        payments: { orderBy: { createdAt: "desc" } },
       },
     });
   });

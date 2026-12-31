@@ -13,6 +13,10 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  CollectPaymentModal,
+  type CollectPaymentTarget,
+} from "@/components/owner/collect-payment-modal";
 import { checkInBookingApi } from "@/features/bookings/bookings.api";
 import { getApiErrorMessage } from "@/services/api";
 import { useAuthStore } from "@/store/auth.store";
@@ -27,6 +31,8 @@ export default function OwnerCheckInScreen() {
   const [mode, setMode] = useState<InputMode>("bookingCode");
   const [value, setValue] = useState("");
   const [result, setResult] = useState<CheckInBooking | null>(null);
+  const [collectTarget, setCollectTarget] =
+    useState<CollectPaymentTarget | null>(null);
 
   const checkIn = useMutation({
     mutationFn: () => checkInBookingApi({ [mode]: value.trim() }),
@@ -125,14 +131,61 @@ export default function OwnerCheckInScreen() {
             </Pressable>
           </View>
 
-          {result ? <CheckInResult booking={result} /> : null}
+          {result ? (
+            <CheckInResult
+              booking={result}
+              onCollect={() => {
+                const paid = (result.payments ?? [])
+                  .filter((p) => p.status === "SUCCEEDED")
+                  .reduce((sum, p) => sum + p.amount, 0);
+                const remaining = Math.max(0, result.totalAmount - paid);
+                setCollectTarget({
+                  id: result.id,
+                  bookingCode: result.bookingCode,
+                  customerName: result.user.fullName,
+                  totalAmount: result.totalAmount,
+                  paidAmount: paid,
+                  remainingAmount: remaining,
+                });
+              }}
+            />
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <CollectPaymentModal
+        visible={Boolean(collectTarget)}
+        target={collectTarget}
+        onClose={() => setCollectTarget(null)}
+        onSuccess={(res) => {
+          setResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  payments: res.booking.payments ?? prev.payments,
+                }
+              : prev,
+          );
+          void queryClient.invalidateQueries({ queryKey: ["bookings"] });
+          void queryClient.invalidateQueries({ queryKey: ["owner", "bookings"] });
+        }}
+      />
     </SafeAreaView>
   );
 }
 
-function CheckInResult({ booking }: { booking: CheckInBooking }) {
+function CheckInResult({
+  booking,
+  onCollect,
+}: {
+  booking: CheckInBooking;
+  onCollect: () => void;
+}) {
+  const paidAmount = (booking.payments ?? [])
+    .filter((p) => p.status === "SUCCEEDED")
+    .reduce((sum, p) => sum + p.amount, 0);
+  const remainingAmount = Math.max(0, booking.totalAmount - paidAmount);
+
   return (
     <View style={[styles.card, styles.successCard]}>
       <View style={styles.successHeader}>
@@ -149,16 +202,51 @@ function CheckInResult({ booking }: { booking: CheckInBooking }) {
       <Info label="Sân" value={`${booking.pitch.name} · sân ${booking.pitch.pitchType} người`} />
       <Info label="Khung giờ" value={`${formatVnDateTime(booking.startAt)} – ${formatVnDateTime(booking.endAt)}`} />
       <Info label="Tổng tiền" value={formatVnd(booking.totalAmount)} highlight />
-      <Info label="Đã đặt cọc" value={formatVnd(booking.depositAmount)} />
+      <Info label="Đã trả" value={formatVnd(paidAmount)} highlight />
+      <Info
+        label="Còn lại"
+        value={formatVnd(remainingAmount)}
+        danger={remainingAmount > 0}
+        highlight={remainingAmount === 0}
+      />
+      {remainingAmount > 0 ? (
+        <Pressable style={styles.button} onPress={onCollect}>
+          <Text style={styles.buttonText}>
+            Thu phần còn lại ({formatVnd(remainingAmount)})
+          </Text>
+        </Pressable>
+      ) : (
+        <View style={styles.paidDoneBox}>
+          <Text style={styles.paidDoneText}>Đã thu đủ tiền cho đơn này</Text>
+        </View>
+      )}
     </View>
   );
 }
 
-function Info({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
+function Info({
+  label,
+  value,
+  highlight,
+  danger,
+}: {
+  label: string;
+  value: string;
+  highlight?: boolean;
+  danger?: boolean;
+}) {
   return (
     <View style={styles.infoRow}>
       <Text style={styles.infoLabel}>{label}</Text>
-      <Text style={[styles.infoValue, highlight && styles.highlight]}>{value}</Text>
+      <Text
+        style={[
+          styles.infoValue,
+          highlight && styles.highlight,
+          danger && styles.dangerText,
+        ]}
+      >
+        {value}
+      </Text>
     </View>
   );
 }
@@ -194,4 +282,12 @@ const styles = StyleSheet.create({
   infoLabel: { color: "#64748B", fontSize: 13 },
   infoValue: { flex: 1, textAlign: "right", color: "#14201A", fontSize: 13, fontWeight: "700" },
   highlight: { color: "#0F8A43", fontSize: 15 },
+  dangerText: { color: "#DC2626", fontSize: 15, fontWeight: "800" },
+  paidDoneBox: {
+    backgroundColor: "#DCFCE7",
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  paidDoneText: { color: "#15803D", fontWeight: "800", fontSize: 13 },
 });

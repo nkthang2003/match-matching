@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
@@ -9,6 +10,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { PresetAvatar } from "@/components/ui/preset-avatar";
 import { useAuthStore } from "@/store/auth.store";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -49,9 +51,11 @@ export default function ProfileTabScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.headerCard}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{initial}</Text>
-        </View>
+        <PresetAvatar
+          value={user?.avatarUrl}
+          fallbackText={initial}
+          size={60}
+        />
         <View style={styles.headerInfo}>
           <Text style={styles.name}>{user?.fullName ?? "Người dùng"}</Text>
           <Text style={styles.email}>{user?.email}</Text>
@@ -120,39 +124,67 @@ export default function ProfileTabScreen() {
       {isOwner ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Quản lý chủ sân</Text>
-          {[
-            {
-              title: "Lịch sân hôm nay",
-              hint: "Xem lưới giờ trống, tạo đơn vãng lai và khóa sân",
-              href: "/",
-            },
-            {
-              title: "Danh sách đơn đặt sân",
-              hint: "Lọc theo ngày, trạng thái và cụm sân",
-              href: "/owner-bookings",
-            },
-            {
-              title: "Quản lý cụm sân & giờ mở cửa",
-              hint: "Đổi giờ đóng mở cửa, thêm sân và chỉnh bảng giá",
-              href: "/owner-complexes",
-            },
-            {
-              title: "Check-in đơn đặt sân",
-              hint: "Nhập bookingCode hoặc qrToken của khách",
-              href: "/owner/check-in",
-            },
-          ].map((item, idx) => (
+          {(
+            [
+              {
+                title: "Lịch sân hôm nay",
+                hint: "Xem lưới giờ trống, tạo đơn vãng lai và khóa sân",
+                href: "/",
+                icon: "calendar-outline",
+                color: "#0F8A43",
+                bg: "#E6F5EC",
+              },
+              {
+                title: "Danh sách đơn đặt sân",
+                hint: "Lọc theo ngày, trạng thái và cụm sân",
+                href: "/owner-bookings",
+                icon: "receipt-outline",
+                color: "#1D4ED8",
+                bg: "#DBEAFE",
+              },
+              {
+                title: "Quản lý cụm sân & giờ mở cửa",
+                hint: "Đổi giờ đóng mở cửa, thêm sân và chỉnh bảng giá",
+                href: "/owner-complexes",
+                icon: "business-outline",
+                color: "#7E22CE",
+                bg: "#F3E8FF",
+              },
+              {
+                title: "Báo cáo doanh thu",
+                hint: "Doanh thu ngày/tuần/tháng, giờ vàng và top sân",
+                href: "/owner/revenue",
+                icon: "stats-chart-outline",
+                color: "#0F766E",
+                bg: "#CCFBF1",
+              },
+              {
+                title: "Check-in đơn đặt sân",
+                hint: "Nhập bookingCode hoặc qrToken của khách",
+                href: "/owner/check-in",
+                icon: "qr-code-outline",
+                color: "#B45309",
+                bg: "#FEF3C7",
+              },
+            ] as const
+          ).map((item, idx) => (
             <View key={item.href}>
               {idx > 0 ? <View style={styles.divider} /> : null}
               <Pressable
-                style={styles.menuRow}
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  pressed && styles.menuRowPressed,
+                ]}
                 onPress={() => router.push(item.href as never)}
               >
+                <View style={[styles.menuIconBox, { backgroundColor: item.bg }]}>
+                  <Ionicons name={item.icon} size={19} color={item.color} />
+                </View>
                 <View style={styles.ownerMenuText}>
                   <Text style={styles.menuText}>{item.title}</Text>
                   <Text style={styles.ownerHint}>{item.hint}</Text>
                 </View>
-                <Text style={styles.chevron}>›</Text>
+                <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
               </Pressable>
             </View>
           ))}
@@ -160,34 +192,57 @@ export default function ProfileTabScreen() {
       ) : (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Lối tắt</Text>
-          {["Lịch của tôi", "Đơn đặt sân của tôi", "Đội bóng của tôi", "Lịch sử điểm uy tín"].map(
-            (label, idx) => (
-              <View key={label}>
-                {idx > 0 ? <View style={styles.divider} /> : null}
-                <Pressable
-                  style={styles.menuRow}
-                  onPress={() => {
-                    if (label === "Lịch của tôi") {
-                      router.push("/calendar" as never);
-                      return;
-                    }
-                    if (label === "Đơn đặt sân của tôi") {
-                      router.push("/bookings" as never);
-                      return;
-                    }
-                    if (label === "Đội bóng của tôi") {
-                      router.push("/teams" as never);
-                      return;
-                    }
-                    router.push("/profile/reliability");
-                  }}
-                >
-                  <Text style={styles.menuText}>{label}</Text>
-                  <Text style={styles.chevron}>›</Text>
-                </Pressable>
-              </View>
-            ),
-          )}
+          {(
+            [
+              {
+                label: "Lịch của tôi",
+                href: "/calendar",
+                icon: "calendar-outline",
+                color: "#1D4ED8",
+                bg: "#DBEAFE",
+              },
+              {
+                label: "Đơn đặt sân của tôi",
+                href: "/bookings",
+                icon: "receipt-outline",
+                color: "#0F8A43",
+                bg: "#E6F5EC",
+              },
+              {
+                label: "Đội bóng của tôi",
+                href: "/teams",
+                icon: "people-outline",
+                color: "#7E22CE",
+                bg: "#F3E8FF",
+              },
+              {
+                label: "Lịch sử điểm uy tín",
+                href: "/profile/reliability",
+                icon: "shield-checkmark-outline",
+                color: "#B45309",
+                bg: "#FEF3C7",
+              },
+            ] as const
+          ).map((item, idx) => (
+            <View key={item.href}>
+              {idx > 0 ? <View style={styles.divider} /> : null}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  pressed && styles.menuRowPressed,
+                ]}
+                onPress={() => router.push(item.href as never)}
+              >
+                <View style={[styles.menuIconBox, { backgroundColor: item.bg }]}>
+                  <Ionicons name={item.icon} size={19} color={item.color} />
+                </View>
+                <Text style={[styles.menuText, styles.menuLabelFlex]}>
+                  {item.label}
+                </Text>
+                <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+              </Pressable>
+            </View>
+          ))}
         </View>
       )}
 
@@ -291,14 +346,22 @@ const styles = StyleSheet.create({
   divider: { height: 1, backgroundColor: "#EEF2F0" },
   menuRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 12,
+    paddingVertical: 11,
+    gap: 12,
   },
-  menuText: { fontSize: 14, fontWeight: "600", color: "#14201A" },
-  ownerMenuText: { flex: 1, gap: 3 },
+  menuRowPressed: { opacity: 0.7 },
+  menuIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  menuLabelFlex: { flex: 1 },
+  menuText: { fontSize: 14, fontWeight: "700", color: "#14201A" },
+  ownerMenuText: { flex: 1, gap: 2 },
   ownerHint: { fontSize: 12, color: "#64748B" },
-  chevron: { fontSize: 20, color: "#94A3B8" },
   logoutBtn: {
     backgroundColor: "#FFFFFF",
     borderWidth: 1,

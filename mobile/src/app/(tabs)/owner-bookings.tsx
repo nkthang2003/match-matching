@@ -80,6 +80,7 @@ export default function OwnerBookingsTabScreen() {
   const [statusFilter, setStatusFilter] = useState<BookingStatus | undefined>(
     undefined,
   );
+  const [unpaidOnly, setUnpaidOnly] = useState(false);
 
   const isOwner = role === "OWNER" || role === "ADMIN";
 
@@ -148,7 +149,29 @@ export default function OwnerBookingsTabScreen() {
   }
 
   const complexes = complexesQuery.data ?? [];
-  const items = bookingsQuery.data?.items ?? [];
+  const rawItems = bookingsQuery.data?.items ?? [];
+
+  function getPaymentSummary(item: OwnerBookingItem) {
+    const paid = (item.payments ?? [])
+      .filter((p) => p.status === "SUCCEEDED")
+      .reduce((sum, p) => sum + p.amount, 0);
+    const remaining = Math.max(0, item.totalAmount - paid);
+    return { paid, remaining };
+  }
+
+  const items = unpaidOnly
+    ? rawItems.filter((item) => {
+        if (item.source === "OWNER_BLOCK") return false;
+        if (
+          item.status !== "CONFIRMED" &&
+          item.status !== "CHECKED_IN" &&
+          item.status !== "COMPLETED"
+        ) {
+          return false;
+        }
+        return getPaymentSummary(item).remaining > 0;
+      })
+    : rawItems;
 
   function confirmCancel(item: OwnerBookingItem) {
     const isBlock = item.source === "OWNER_BLOCK";
@@ -184,6 +207,7 @@ export default function OwnerBookingsTabScreen() {
     const canCancelManual =
       (item.source === "OWNER_BLOCK" || item.source === "WALK_IN") &&
       (item.status === "CONFIRMED" || item.status === "HOLD");
+    const { remaining } = getPaymentSummary(item);
 
     return (
       <Pressable
@@ -227,9 +251,25 @@ export default function OwnerBookingsTabScreen() {
         ) : null}
 
         <View style={styles.cardFooter}>
-          <Text style={styles.price}>
-            {isBlock ? "Không tính phí" : formatVnd(item.totalAmount)}
-          </Text>
+          <View style={styles.priceBlock}>
+            <Text style={styles.price}>
+              {isBlock ? "Không tính phí" : formatVnd(item.totalAmount)}
+            </Text>
+            {!isBlock &&
+            (item.status === "CONFIRMED" ||
+              item.status === "CHECKED_IN" ||
+              item.status === "COMPLETED") ? (
+              <Text
+                style={
+                  remaining > 0 ? styles.remainingText : styles.paidFullText
+                }
+              >
+                {remaining > 0
+                  ? `Còn lại: ${formatVnd(remaining)}`
+                  : "Đã thu đủ"}
+              </Text>
+            ) : null}
+          </View>
           <View style={styles.inlineActions}>
             {canCheckIn ? (
               <Pressable
@@ -269,12 +309,20 @@ export default function OwnerBookingsTabScreen() {
         <Text style={styles.countText}>
           {items.length} đơn{dateFilter ? ` ngày ${dateFilter}` : ""}
         </Text>
-        <Pressable
-          style={styles.qrShortcut}
-          onPress={() => router.push("/owner/check-in")}
-        >
-          <Text style={styles.qrShortcutText}>Check-in mã / QR</Text>
-        </Pressable>
+        <View style={styles.shortcutRow}>
+          <Pressable
+            style={styles.revenueShortcut}
+            onPress={() => router.push("/owner/revenue")}
+          >
+            <Text style={styles.revenueShortcutText}>Doanh thu</Text>
+          </Pressable>
+          <Pressable
+            style={styles.qrShortcut}
+            onPress={() => router.push("/owner/check-in")}
+          >
+            <Text style={styles.qrShortcutText}>Check-in QR</Text>
+          </Pressable>
+        </View>
       </View>
 
       {complexes.length > 1 ? (
@@ -355,12 +403,15 @@ export default function OwnerBookingsTabScreen() {
           contentContainerStyle={styles.filterRow}
         >
           {STATUS_FILTERS.map((s) => {
-            const active = s.value === statusFilter;
+            const active = !unpaidOnly && s.value === statusFilter;
             return (
               <Pressable
                 key={s.label}
                 style={[styles.chip, active && styles.chipDarkActive]}
-                onPress={() => setStatusFilter(s.value)}
+                onPress={() => {
+                  setUnpaidOnly(false);
+                  setStatusFilter(s.value);
+                }}
               >
                 <Text
                   style={[styles.chipText, active && styles.chipTextActive]}
@@ -370,6 +421,19 @@ export default function OwnerBookingsTabScreen() {
               </Pressable>
             );
           })}
+          <Pressable
+            style={[styles.chip, unpaidOnly && styles.chipUnpaidActive]}
+            onPress={() => setUnpaidOnly((prev) => !prev)}
+          >
+            <Text
+              style={[
+                styles.chipText,
+                unpaidOnly && styles.chipUnpaidTextActive,
+              ]}
+            >
+              Chưa thu đủ
+            </Text>
+          </Pressable>
         </ScrollView>
       </View>
 
@@ -430,6 +494,16 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
   },
   countText: { fontSize: 13, fontWeight: "700", color: "#475569" },
+  shortcutRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  revenueShortcut: {
+    backgroundColor: "#E6F5EC",
+    borderWidth: 1,
+    borderColor: "#86EFAC",
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  revenueShortcutText: { color: "#0A6631", fontSize: 12, fontWeight: "800" },
   qrShortcut: {
     backgroundColor: "#14201A",
     borderRadius: 999,
@@ -448,8 +522,10 @@ const styles = StyleSheet.create({
   },
   chipActive: { backgroundColor: "#0F8A43", borderColor: "#0F8A43" },
   chipDarkActive: { backgroundColor: "#14201A", borderColor: "#14201A" },
+  chipUnpaidActive: { backgroundColor: "#FEF2F2", borderColor: "#DC2626" },
   chipText: { fontSize: 12, fontWeight: "600", color: "#475569" },
   chipTextActive: { color: "#FFFFFF" },
+  chipUnpaidTextActive: { color: "#DC2626", fontWeight: "800" },
   listContent: { padding: 16, gap: 10 },
   emptyContainer: {
     flexGrow: 1,
@@ -484,8 +560,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
     gap: 8,
   },
+  priceBlock: { gap: 2 },
   price: { fontSize: 14, fontWeight: "800", color: "#0F8A43" },
-  inlineActions: { flexDirection: "row", gap: 8 },
+  remainingText: { fontSize: 12, fontWeight: "800", color: "#DC2626" },
+  paidFullText: { fontSize: 11.5, fontWeight: "700", color: "#15803D" },
+  inlineActions: { flexDirection: "row", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" },
   checkInBtn: {
     backgroundColor: "#0F8A43",
     borderRadius: 8,

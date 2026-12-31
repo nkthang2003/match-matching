@@ -12,10 +12,10 @@ const state = {
   page: "overview",
   pendingComplexes: 0,
   filters: {
-    complexes: { status: "", district: "", search: "", page: 1 },
-    users: { role: "", status: "", search: "", page: 1 },
-    matches: { status: "", mode: "", search: "", page: 1 },
-    bookings: { status: "", source: "", date: "", search: "", page: 1 },
+    complexes: { status: "", district: "", ownerId: "", search: "", page: 1, limit: 15 },
+    users: { role: "", status: "", search: "", page: 1, limit: 15 },
+    matches: { status: "", mode: "", search: "", page: 1, limit: 15 },
+    bookings: { status: "", source: "", refundStatus: "", date: "", search: "", page: 1, limit: 15 },
   },
 };
 
@@ -243,16 +243,58 @@ function sourceBadge(source) {
   return `<span class="badge ${cls}">${esc(label)}</span>`;
 }
 
-function renderPagination(pagination, onPageAttr) {
-  if (!pagination || pagination.totalPages <= 1) {
-    return `<div class="pagination"><span>Tổng cộng ${pagination?.total ?? 0} bản ghi</span><div></div></div>`;
+function buildPageList(page, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
   }
+  const pages = new Set([1, totalPages, page - 1, page, page + 1]);
+  const sorted = Array.from(pages)
+    .filter((p) => p >= 1 && p <= totalPages)
+    .sort((a, b) => a - b);
+  const result = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && sorted[i] - sorted[i - 1] > 1) result.push("...");
+    result.push(sorted[i]);
+  }
+  return result;
+}
+
+function renderPagination(pagination, onPageAttr) {
+  const total = pagination?.total ?? 0;
+  const page = pagination?.page ?? 1;
+  const limit = pagination?.limit ?? 15;
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
+  const start = total === 0 ? 0 : (page - 1) * limit + 1;
+  const end = Math.min(total, page * limit);
+  const pageList = buildPageList(page, totalPages);
+
   return `
     <div class="pagination">
-      <span>Trang ${pagination.page}/${pagination.totalPages} · Tổng ${pagination.total} bản ghi</span>
+      <div class="pagination-info">
+        <span>${total === 0 ? "Không có bản ghi nào" : `Hiển thị <strong>${start}–${end}</strong> / <strong>${total}</strong> bản ghi`}</span>
+        <label class="pagination-size">
+          <span>Hiển thị</span>
+          <select data-page-size-target="${esc(onPageAttr)}">
+            ${[10, 15, 20, 50]
+              .map(
+                (sz) =>
+                  `<option value="${sz}" ${Number(limit) === sz ? "selected" : ""}>${sz}</option>`,
+              )
+              .join("")}
+          </select>
+          <span>/ trang</span>
+        </label>
+      </div>
       <div class="pagination-btns">
-        <button class="btn btn-ghost btn-sm" ${pagination.page <= 1 ? "disabled" : ""} data-page-target="${esc(onPageAttr)}" data-page-num="${pagination.page - 1}">← Trước</button>
-        <button class="btn btn-ghost btn-sm" ${pagination.page >= pagination.totalPages ? "disabled" : ""} data-page-target="${esc(onPageAttr)}" data-page-num="${pagination.page + 1}">Sau →</button>
+        <button class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page-target="${esc(onPageAttr)}" data-page-num="${page - 1}">← Trước</button>
+        ${pageList
+          .map((item) =>
+            item === "..."
+              ? `<span class="pagination-ellipsis">…</span>`
+              : `<button class="btn btn-sm ${item === page ? "btn-primary" : "btn-ghost"} pagination-num" ${item === page ? "aria-current=\"page\"" : ""} data-page-target="${esc(onPageAttr)}" data-page-num="${item}">${item}</button>`,
+          )
+          .join("")}
+        <button class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page-target="${esc(onPageAttr)}" data-page-num="${page + 1}">Sau →</button>
       </div>
     </div>
   `;
@@ -338,8 +380,10 @@ async function renderOverview(root) {
                       <td>${esc(c.district)}</td>
                       <td>${esc(c.openTime)} – ${esc(c.closeTime)}</td>
                       <td class="actions-cell">
-                        <button class="btn btn-primary btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="APPROVED">Duyệt</button>
-                        <button class="btn btn-danger btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="REJECTED">Từ chối</button>
+                        <div class="actions-group">
+                          <button class="btn btn-primary btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="APPROVED">Duyệt</button>
+                          <button class="btn btn-danger btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="REJECTED">Từ chối</button>
+                        </div>
                       </td>
                     </tr>`,
                   )
@@ -449,16 +493,30 @@ async function renderComplexes(root) {
   const f = state.filters.complexes;
   const qs = new URLSearchParams({
     page: String(f.page),
-    limit: "15",
+    limit: String(f.limit || 15),
     ...(f.status ? { status: f.status } : {}),
     ...(f.district ? { district: f.district } : {}),
+    ...(f.ownerId ? { ownerId: f.ownerId } : {}),
     ...(f.search ? { search: f.search } : {}),
   });
-  const data = await apiFetch(`/admin/complexes?${qs}`);
+  const [data, ownersRes] = await Promise.all([
+    apiFetch(`/admin/complexes?${qs}`),
+    apiFetch("/admin/users?role=OWNER&limit=100"),
+  ]);
+  const ownerOptions = ownersRes.items || [];
 
   root.innerHTML = `
     <div class="toolbar">
       <input type="search" id="cx-search" placeholder="Tìm tên cụm sân, địa chỉ, chủ sân..." value="${esc(f.search)}" />
+      <select id="cx-owner">
+        <option value="">Tất cả chủ sân</option>
+        ${ownerOptions
+          .map(
+            (o) =>
+              `<option value="${esc(o.id)}" ${f.ownerId === o.id ? "selected" : ""}>${esc(o.fullName)}</option>`,
+          )
+          .join("")}
+      </select>
       <select id="cx-status">
         <option value="">Tất cả trạng thái</option>
         <option value="PENDING" ${f.status === "PENDING" ? "selected" : ""}>Chờ duyệt</option>
@@ -511,11 +569,13 @@ async function renderComplexes(root) {
                         <td>${activeCount}/${c.pitches.length} mở</td>
                         <td>${approvalBadge(c.approvalStatus)}</td>
                         <td class="actions-cell">
-                          ${c.approvalStatus === "PENDING" ? `<button class="btn btn-primary btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="APPROVED">Duyệt</button><button class="btn btn-danger btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="REJECTED">Từ chối</button>` : ""}
-                          ${c.approvalStatus === "REJECTED" ? `<button class="btn btn-primary btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="APPROVED">Duyệt</button>` : ""}
-                          <button class="btn btn-ghost btn-sm" data-edit-complex="${esc(c.id)}">Sửa</button>
-                          <button class="btn btn-ghost btn-sm" data-view-pitches="${esc(c.id)}">Sân (${c.pitches.length})</button>
-                          ${c.approvalStatus !== "PENDING" ? `<button class="btn btn-danger btn-sm" data-delete-complex="${esc(c.id)}">Xóa</button>` : ""}
+                          <div class="actions-group">
+                            ${c.approvalStatus === "PENDING" ? `<button class="btn btn-primary btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="APPROVED">Duyệt</button><button class="btn btn-danger btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="REJECTED">Từ chối</button>` : ""}
+                            ${c.approvalStatus === "REJECTED" ? `<button class="btn btn-primary btn-sm" data-approve-id="${esc(c.id)}" data-approval-status="APPROVED">Duyệt</button>` : ""}
+                            <button class="btn btn-ghost btn-sm" data-edit-complex="${esc(c.id)}">Sửa</button>
+                            <button class="btn btn-ghost btn-sm" data-view-pitches="${esc(c.id)}">Sân (${c.pitches.length})</button>
+                            ${c.approvalStatus !== "PENDING" ? `<button class="btn btn-danger btn-sm" data-delete-complex="${esc(c.id)}">Xóa</button>` : ""}
+                          </div>
                         </td>
                       </tr>`;
                     })
@@ -531,6 +591,7 @@ async function renderComplexes(root) {
 
   const applyFilter = () => {
     f.search = root.querySelector("#cx-search").value.trim();
+    f.ownerId = root.querySelector("#cx-owner").value;
     f.status = root.querySelector("#cx-status").value;
     f.district = root.querySelector("#cx-district").value;
     f.page = 1;
@@ -540,6 +601,7 @@ async function renderComplexes(root) {
   root.querySelector("#cx-search").onkeydown = (e) => {
     if (e.key === "Enter") applyFilter();
   };
+  root.querySelector("#cx-owner").onchange = applyFilter;
   root.querySelector("#cx-status").onchange = applyFilter;
   root.querySelector("#cx-district").onchange = applyFilter;
   root.querySelector("#cx-create-btn").onclick = () =>
@@ -593,10 +655,25 @@ async function renderComplexes(root) {
     btn.addEventListener("click", () => {
       const c = data.items.find((x) => x.id === btn.dataset.editComplex);
       if (!c) return;
+      const editOwners = ownerOptions.some((o) => o.id === c.ownerId)
+        ? ownerOptions
+        : [{ id: c.ownerId, fullName: c.owner.fullName, role: "OWNER", email: c.owner.email }, ...ownerOptions];
       openModal(
         `Sửa cụm sân · ${c.name}`,
         `<form id="edit-complex-form" class="form-stack">
-          <label class="field"><span>Tên cụm sân</span><input name="name" value="${esc(c.name)}" required /></label>
+          <div class="form-grid">
+            <label class="field"><span>Tên cụm sân</span><input name="name" value="${esc(c.name)}" required /></label>
+            <label class="field"><span>Chủ sân quản lý *</span>
+              <select name="ownerId" required>
+                ${editOwners
+                  .map(
+                    (o) =>
+                      `<option value="${esc(o.id)}" ${o.id === c.ownerId ? "selected" : ""}>${esc(o.fullName)} · ${esc(o.email)}</option>`,
+                  )
+                  .join("")}
+              </select>
+            </label>
+          </div>
           <label class="field"><span>Địa chỉ</span><input name="address" value="${esc(c.address)}" required /></label>
           <div class="form-grid">
             <label class="field"><span>Quận / Huyện</span><input name="district" value="${esc(c.district)}" required /></label>
@@ -621,6 +698,7 @@ async function renderComplexes(root) {
           await apiFetch(`/admin/complexes/${c.id}`, {
             method: "PATCH",
             body: JSON.stringify({
+              ownerId: String(fd.get("ownerId")).trim(),
               name: String(fd.get("name")).trim(),
               address: String(fd.get("address")).trim(),
               district: String(fd.get("district")).trim(),
@@ -681,11 +759,8 @@ function defaultPriceForType(type) {
 async function openCreateComplexModal(onCreated) {
   let ownerOptions = [];
   try {
-    const [ownersRes, adminsRes] = await Promise.all([
-      apiFetch("/admin/users?role=OWNER&limit=100"),
-      apiFetch("/admin/users?role=ADMIN&limit=50"),
-    ]);
-    ownerOptions = [...(ownersRes.items || []), ...(adminsRes.items || [])];
+    const ownersRes = await apiFetch("/admin/users?role=OWNER&limit=100");
+    ownerOptions = ownersRes.items || [];
   } catch (err) {
     showToast(err.message, "error");
     return;
@@ -708,7 +783,7 @@ async function openCreateComplexModal(onCreated) {
             ${ownerOptions
               .map(
                 (o) =>
-                  `<option value="${esc(o.id)}">${esc(o.fullName)} (${esc(o.role)}) · ${esc(o.email)}</option>`,
+                  `<option value="${esc(o.id)}">${esc(o.fullName)} · ${esc(o.email)}</option>`,
               )
               .join("")}
           </select>
@@ -1402,7 +1477,7 @@ async function renderUsers(root) {
   const f = state.filters.users;
   const qs = new URLSearchParams({
     page: String(f.page),
-    limit: "15",
+    limit: String(f.limit || 15),
     ...(f.role ? { role: f.role } : {}),
     ...(f.status ? { status: f.status } : {}),
     ...(f.search ? { search: f.search } : {}),
@@ -1447,9 +1522,10 @@ async function renderUsers(root) {
                     .map((u) => {
                       const isSelf = u.id === state.user.id;
                       const score = u.playerProfile?.reliabilityScore ?? 100;
+                      const ownedCount = u._count.ownedComplexes || 0;
                       const activity =
-                        u.role === "OWNER"
-                          ? `${u._count.ownedComplexes} cụm sân`
+                        u.role === "OWNER" || ownedCount > 0
+                          ? `<button type="button" class="link-btn" data-owner-complexes="${esc(u.id)}">${ownedCount} cụm sân ↗</button>`
                           : `${u._count.bookings} đơn · ${u._count.teamMemberships} đội · ${u._count.createdMatches} kèo`;
                       return `<tr>
                         <td>
@@ -1458,17 +1534,20 @@ async function renderUsers(root) {
                         </td>
                         <td>${roleBadge(u.role)}</td>
                         <td>${userStatusBadge(u.status)}</td>
-                        <td>${esc(activity)}</td>
+                        <td>${activity}</td>
                         <td>${u.role === "USER" ? `<strong>${score}/100</strong>` : `<span class="cell-sub">—</span>`}</td>
                         <td class="actions-cell">
-                          <button class="btn btn-ghost btn-sm" data-edit-user="${esc(u.id)}">Chỉnh sửa</button>
-                          ${
-                            !isSelf
-                              ? `<button class="btn btn-sm ${u.status === "ACTIVE" ? "btn-danger" : "btn-primary"}" data-toggle-user="${esc(u.id)}" data-next-status="${u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE"}">
-                                  ${u.status === "ACTIVE" ? "Khóa" : "Mở khóa"}
-                                </button>`
-                              : ""
-                          }
+                          <div class="actions-group">
+                            <button class="btn btn-ghost btn-sm" data-edit-user="${esc(u.id)}">Chỉnh sửa</button>
+                            ${
+                              !isSelf
+                                ? `<button class="btn btn-sm ${u.status === "ACTIVE" ? "btn-danger" : "btn-primary"}" data-toggle-user="${esc(u.id)}" data-next-status="${u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE"}">
+                                    ${u.status === "ACTIVE" ? "Khóa" : "Mở khóa"}
+                                  </button>
+                                  <button class="btn btn-danger btn-sm" data-delete-user="${esc(u.id)}">Xóa</button>`
+                                : ""
+                            }
+                          </div>
                         </td>
                       </tr>`;
                     })
@@ -1573,6 +1652,10 @@ async function renderUsers(root) {
       openModal(
         `Chỉnh sửa · ${u.fullName}`,
         `<form id="edit-user-form" class="form-stack">
+          <div class="form-grid">
+            <label class="field"><span>Họ và tên *</span><input name="fullName" required minlength="2" maxlength="100" value="${esc(u.fullName)}" /></label>
+            <label class="field"><span>Số điện thoại</span><input name="phone" type="tel" placeholder="VD: 0901234567" value="${esc(u.phone || "")}" /></label>
+          </div>
           <label class="field"><span>Vai trò</span>
             <select name="role" ${isSelf ? "disabled" : ""}>
               <option value="USER" ${u.role === "USER" ? "selected" : ""}>Cầu thủ (USER)</option>
@@ -1598,7 +1681,10 @@ async function renderUsers(root) {
       document.getElementById("edit-user-form").onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const body = {};
+        const body = {
+          fullName: String(fd.get("fullName") || "").trim(),
+          phone: String(fd.get("phone") || "").trim(),
+        };
         if (!isSelf) body.role = String(fd.get("role"));
         if (u.role === "USER" && fd.has("reliabilityScore")) {
           body.reliabilityScore = Number(fd.get("reliabilityScore"));
@@ -1606,10 +1692,21 @@ async function renderUsers(root) {
           if (reason) body.reliabilityReason = reason;
         }
         try {
-          await apiFetch(`/admin/users/${u.id}`, {
+          const updated = await apiFetch(`/admin/users/${u.id}`, {
             method: "PATCH",
             body: JSON.stringify(body),
           });
+          if (isSelf && updated?.user) {
+            state.user = { ...state.user, ...updated.user };
+            const adminNameEl = document.getElementById("admin-name");
+            if (adminNameEl) adminNameEl.textContent = state.user.fullName;
+            const adminAvatarEl = document.getElementById("admin-avatar");
+            if (adminAvatarEl) {
+              adminAvatarEl.textContent = (state.user.fullName || "A")
+                .charAt(0)
+                .toUpperCase();
+            }
+          }
           showToast("Đã cập nhật tài khoản!");
           closeModal();
           await renderUsers(root);
@@ -1617,6 +1714,80 @@ async function renderUsers(root) {
           showToast(err.message, "error");
         }
       };
+    });
+  });
+
+  root.querySelectorAll("[data-owner-complexes]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.filters.complexes = {
+        status: "",
+        district: "",
+        ownerId: btn.dataset.ownerComplexes,
+        search: "",
+        page: 1,
+      };
+      navigate("complexes");
+    });
+  });
+
+  root.querySelectorAll("[data-delete-user]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const u = data.items.find((x) => x.id === btn.dataset.deleteUser);
+      if (!u) return;
+      const ownedCount = u._count.ownedComplexes || 0;
+      openModal(
+        `Xóa tài khoản · ${u.fullName}`,
+        ownedCount > 0
+          ? `<div class="form-stack">
+              <div class="alert-error">Không thể xóa <strong>${esc(u.fullName)}</strong> vì đang quản lý <strong>${ownedCount} cụm sân</strong>. Hãy chuyển chủ sân cho các cụm sân này trước khi xóa tài khoản.</div>
+              <div class="modal-actions">
+                <button type="button" class="btn btn-ghost" id="m-cancel">Đóng</button>
+                <button type="button" class="btn btn-primary" id="m-view-owner-cx">Xem ${ownedCount} cụm sân ↗</button>
+              </div>
+            </div>`
+          : `<div class="form-stack">
+              <p>Bạn có chắc chắn muốn xóa vĩnh viễn tài khoản <strong>${esc(u.fullName)}</strong> (${esc(u.email)})? Thao tác này không thể hoàn tác.</p>
+              <div id="del-user-err" class="alert-error hidden"></div>
+              <div class="modal-actions">
+                <button type="button" class="btn btn-ghost" id="m-cancel">Hủy</button>
+                <button type="button" class="btn btn-danger" id="m-confirm-del-user">Xác nhận xóa</button>
+              </div>
+            </div>`,
+      );
+      document.getElementById("m-cancel").onclick = closeModal;
+      const viewCxBtn = document.getElementById("m-view-owner-cx");
+      if (viewCxBtn) {
+        viewCxBtn.onclick = () => {
+          closeModal();
+          state.filters.complexes = {
+            status: "",
+            district: "",
+            ownerId: u.id,
+            search: "",
+            page: 1,
+          };
+          navigate("complexes");
+        };
+      }
+      const confirmBtn = document.getElementById("m-confirm-del-user");
+      if (confirmBtn) {
+        confirmBtn.onclick = async () => {
+          const errBox = document.getElementById("del-user-err");
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "Đang xóa...";
+          try {
+            await apiFetch(`/admin/users/${u.id}`, { method: "DELETE" });
+            showToast(`Đã xóa tài khoản ${u.fullName}.`);
+            closeModal();
+            await renderUsers(root);
+          } catch (err) {
+            errBox.textContent = err.message;
+            errBox.classList.remove("hidden");
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = "Xác nhận xóa";
+          }
+        };
+      }
     });
   });
 
@@ -1628,7 +1799,7 @@ async function renderMatches(root) {
   const f = state.filters.matches;
   const qs = new URLSearchParams({
     page: String(f.page),
-    limit: "15",
+    limit: String(f.limit || 15),
     ...(f.status ? { status: f.status } : {}),
     ...(f.mode ? { mode: f.mode } : {}),
     ...(f.search ? { search: f.search } : {}),
@@ -1690,8 +1861,10 @@ async function renderMatches(root) {
                         <td>${pickup}</td>
                         <td>${matchStatusBadge(m.status)}</td>
                         <td class="actions-cell">
-                          ${m.status !== "COMPLETED" && m.status !== "CANCELLED" ? `<button class="btn btn-ghost btn-sm" data-match-status="${esc(m.id)}" data-next-status="COMPLETED">Hoàn thành</button>` : ""}
-                          ${m.status !== "CANCELLED" ? `<button class="btn btn-danger btn-sm" data-match-status="${esc(m.id)}" data-next-status="CANCELLED">Hủy kèo</button>` : ""}
+                          <div class="actions-group">
+                            ${m.status !== "COMPLETED" && m.status !== "CANCELLED" ? `<button class="btn btn-ghost btn-sm" data-match-status="${esc(m.id)}" data-next-status="COMPLETED">Hoàn thành</button>` : ""}
+                            ${m.status !== "CANCELLED" ? `<button class="btn btn-danger btn-sm" data-match-status="${esc(m.id)}" data-next-status="CANCELLED">Hủy kèo</button>` : ""}
+                          </div>
                         </td>
                       </tr>`;
                     })
@@ -1750,13 +1923,30 @@ async function renderMatches(root) {
 }
 
 /* ==================== BOOKINGS ==================== */
+function refundStatusBadge(b) {
+  if (b.refundStatus === "PENDING") {
+    return `<span class="badge badge-warn">Chờ hoàn · ${formatVnd(b.refundAmount)} (${b.refundPercent}%)</span>`;
+  }
+  if (b.refundStatus === "COMPLETED") {
+    return `<span class="badge badge-success">Đã hoàn · ${formatVnd(b.refundAmount)} (${b.refundPercent}%)</span>`;
+  }
+  if (b.refundStatus === "REJECTED") {
+    return `<span class="badge badge-danger">Từ chối hoàn</span>`;
+  }
+  if (b.status === "CANCELLED" && b.source === "ONLINE") {
+    return `<span class="badge badge-neutral">Mất cọc (0%)</span>`;
+  }
+  return `<span class="cell-sub">—</span>`;
+}
+
 async function renderBookings(root) {
   const f = state.filters.bookings;
   const qs = new URLSearchParams({
     page: String(f.page),
-    limit: "15",
+    limit: String(f.limit || 15),
     ...(f.status ? { status: f.status } : {}),
     ...(f.source ? { source: f.source } : {}),
+    ...(f.refundStatus ? { refundStatus: f.refundStatus } : {}),
     ...(f.date ? { date: f.date } : {}),
     ...(f.search ? { search: f.search } : {}),
   });
@@ -1781,6 +1971,13 @@ async function renderBookings(root) {
         <option value="CANCELLED" ${f.status === "CANCELLED" ? "selected" : ""}>Đã hủy</option>
         <option value="EXPIRED" ${f.status === "EXPIRED" ? "selected" : ""}>Hết hạn</option>
       </select>
+      <select id="bk-refund">
+        <option value="">Tất cả hoàn tiền</option>
+        <option value="PENDING" ${f.refundStatus === "PENDING" ? "selected" : ""}>Chờ hoàn tiền</option>
+        <option value="COMPLETED" ${f.refundStatus === "COMPLETED" ? "selected" : ""}>Đã hoàn tiền</option>
+        <option value="REJECTED" ${f.refundStatus === "REJECTED" ? "selected" : ""}>Từ chối hoàn</option>
+        <option value="NONE" ${f.refundStatus === "NONE" ? "selected" : ""}>Không hoàn / Mất cọc</option>
+      </select>
       <button class="btn btn-primary btn-sm" id="bk-filter-btn">Lọc</button>
     </div>
 
@@ -1795,6 +1992,8 @@ async function renderBookings(root) {
               <th>Nguồn</th>
               <th>Tổng tiền</th>
               <th>Trạng thái</th>
+              <th>Hoàn tiền</th>
+              <th style="text-align:right">Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -1809,10 +2008,24 @@ async function renderBookings(root) {
                         <td>${sourceBadge(b.source)}</td>
                         <td><strong>${b.source === "OWNER_BLOCK" ? "—" : formatVnd(b.totalAmount)}</strong></td>
                         <td>${bookingStatusBadge(b.status)}</td>
+                        <td>
+                          ${refundStatusBadge(b)}
+                          ${b.cancelReason ? `<div class="cell-sub" style="max-width:180px;white-space:normal">${esc(b.cancelReason)}</div>` : ""}
+                        </td>
+                        <td>
+                          <div class="actions-cell" style="justify-content:flex-end">
+                            ${
+                              b.refundStatus === "PENDING"
+                                ? `<button class="btn btn-primary btn-sm" data-refund-id="${esc(b.id)}" data-refund-action="COMPLETED">Hoàn tiền</button>
+                                   <button class="btn btn-danger btn-sm" data-refund-id="${esc(b.id)}" data-refund-action="REJECTED">Từ chối</button>`
+                                : `<span class="cell-sub">—</span>`
+                            }
+                          </div>
+                        </td>
                       </tr>`,
                     )
                     .join("")
-                : `<tr><td colspan="6" class="empty-state">Không tìm thấy đơn đặt sân phù hợp.</td></tr>`
+                : `<tr><td colspan="8" class="empty-state">Không tìm thấy đơn đặt sân phù hợp.</td></tr>`
             }
           </tbody>
         </table>
@@ -1826,6 +2039,7 @@ async function renderBookings(root) {
     f.date = root.querySelector("#bk-date").value;
     f.source = root.querySelector("#bk-source").value;
     f.status = root.querySelector("#bk-status").value;
+    f.refundStatus = root.querySelector("#bk-refund").value;
     f.page = 1;
     renderBookings(root);
   };
@@ -1836,6 +2050,63 @@ async function renderBookings(root) {
   root.querySelector("#bk-date").onchange = applyFilter;
   root.querySelector("#bk-source").onchange = applyFilter;
   root.querySelector("#bk-status").onchange = applyFilter;
+  root.querySelector("#bk-refund").onchange = applyFilter;
+
+  root.querySelectorAll("[data-refund-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const bookingId = btn.dataset.refundId;
+      const action = btn.dataset.refundAction;
+      const b = data.items.find((x) => x.id === bookingId);
+      if (!b) return;
+      const isComplete = action === "COMPLETED";
+      openModal(
+        isComplete
+          ? `Xác nhận đã hoàn tiền · ${b.bookingCode}`
+          : `Từ chối hoàn tiền · ${b.bookingCode}`,
+        `<form id="refund-form" class="form-stack">
+          <div class="info-note">
+            ${
+              isComplete
+                ? `Xác nhận đã chuyển hoàn <strong>${formatVnd(b.refundAmount)}</strong> (${b.refundPercent}%) cho khách <strong>${esc(b.user.fullName)}</strong>?`
+                : `Từ chối yêu cầu hoàn <strong>${formatVnd(b.refundAmount)}</strong> cho khách <strong>${esc(b.user.fullName)}</strong>?`
+            }
+          </div>
+          <label class="field">
+            <span>Ghi chú ${isComplete ? "(mã GD hoàn tiền, tùy chọn)" : "(lý do từ chối)"}</span>
+            <input name="note" maxlength="255" placeholder="${isComplete ? "VD: Đã CK hoàn qua Techcombank" : "VD: Vi phạm chính sách hủy"}" ${isComplete ? "" : "required"} />
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" id="m-cancel">Hủy</button>
+            <button type="submit" class="btn ${isComplete ? "btn-primary" : "btn-danger"}">${isComplete ? "Xác nhận đã hoàn" : "Từ chối hoàn"}</button>
+          </div>
+        </form>`,
+      );
+      document.getElementById("m-cancel").onclick = closeModal;
+      document.getElementById("refund-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const note = String(fd.get("note") || "").trim();
+        try {
+          await apiFetch(`/admin/bookings/${b.id}/refund`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              refundStatus: action,
+              ...(note ? { note } : {}),
+            }),
+          });
+          showToast(
+            isComplete
+              ? "Đã đánh dấu hoàn tiền thành công!"
+              : "Đã từ chối yêu cầu hoàn tiền.",
+          );
+          closeModal();
+          await renderBookings(root);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  });
 
   bindPagination(root);
 }
@@ -1847,6 +2118,16 @@ function bindPagination(root) {
       const pageNum = Number(btn.dataset.pageNum);
       if (!target || !pageNum) return;
       state.filters[target].page = pageNum;
+      navigate(target);
+    });
+  });
+  root.querySelectorAll("[data-page-size-target]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const target = sel.dataset.pageSizeTarget;
+      const nextLimit = Number(sel.value);
+      if (!target || !nextLimit) return;
+      state.filters[target].limit = nextLimit;
+      state.filters[target].page = 1;
       navigate(target);
     });
   });

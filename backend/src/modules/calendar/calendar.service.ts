@@ -1,4 +1,5 @@
 import {
+  BookingSource,
   BookingStatus,
   CalendarEventType,
   MatchStatus,
@@ -25,6 +26,19 @@ const activeMatchStatuses: MatchStatus[] = [
 
 const calendarBookingInclude = {
   pitch: { include: { complex: true } },
+  user: {
+    select: {
+      id: true,
+      fullName: true,
+      captainedTeams: {
+        select: {
+          id: true,
+          name: true,
+          members: { select: { userId: true } },
+        },
+      },
+    },
+  },
   match: {
     include: {
       hostTeam: {
@@ -91,12 +105,27 @@ function approvedPickupApplication(booking: CalendarBooking, userId: string) {
   );
 }
 
-function eventTitle(booking: CalendarBooking, type: CalendarEventType) {
+function eventTitle(
+  booking: CalendarBooking,
+  type: CalendarEventType,
+  userId: string,
+) {
   const match = booking.match;
   const teamNames = [match?.hostTeam?.name, match?.opponentTeam?.name].filter(
     (name): name is string => Boolean(name),
   );
-  if (type === CalendarEventType.BOOKING) return `Đặt sân ${booking.pitch.name}`;
+  if (type === CalendarEventType.BOOKING) {
+    if (booking.userId !== userId) {
+      const sharedTeam = booking.user.captainedTeams.find((t) =>
+        t.members.some((m) => m.userId === userId),
+      );
+      if (sharedTeam) {
+        return `Lịch sân ${booking.pitch.name} (${sharedTeam.name})`;
+      }
+      return `Lịch sân ${booking.pitch.name} · Đội trưởng ${booking.user.fullName}`;
+    }
+    return `Đặt sân ${booking.pitch.name}`;
+  }
   if (type === CalendarEventType.PICKUP) {
     return teamNames.length > 0
       ? `Đá vãng lai cùng ${teamNames.join(" vs ")}`
@@ -141,7 +170,7 @@ function toCalendarEvent(booking: CalendarBooking, userId: string): CalendarEven
       pickupPostId: match?.pickupPost?.id ?? null,
       pickupApplicationId: pickupApplication?.id ?? null,
     },
-    title: eventTitle(booking, eventType),
+    title: eventTitle(booking, eventType, userId),
     startAt: booking.startAt,
     endAt: booking.endAt,
     venue: `${booking.pitch.complex.name} - ${booking.pitch.name}`,
@@ -161,6 +190,17 @@ function accessWhere(userId: string): Prisma.BookingWhereInput {
   return {
     OR: [
       { userId },
+      {
+        source: { not: BookingSource.OWNER_BLOCK },
+        match: { is: null },
+        user: {
+          captainedTeams: {
+            some: {
+              members: { some: { userId } },
+            },
+          },
+        },
+      },
       {
         match: {
           is: {

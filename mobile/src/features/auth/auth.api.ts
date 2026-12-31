@@ -34,6 +34,7 @@ export async function fetchMeApi(): Promise<AuthUser> {
 export interface UpdateProfilePayload {
   fullName: string;
   phone: string | null;
+  avatarUrl?: string | null;
   skillLevel?: SkillLevel;
   preferredPositions?: PlayerPosition[];
 }

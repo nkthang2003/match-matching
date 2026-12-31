@@ -10,6 +10,7 @@ import type {
   AdminListMatchesQuery,
   AdminListUsersQuery,
   AdminReplacePricingRulesInput,
+  AdminUpdateBookingRefundInput,
   AdminUpdateComplexInput,
   AdminUpdatePitchInput,
   AdminUpdateUserInput,
@@ -149,6 +150,13 @@ export async function updateAdminUserController(req: Request, res: Response) {
   res.status(200).json({ user });
 }
 
+export async function deleteAdminUserController(req: Request, res: Response) {
+  if (!req.user) throw new AppError(401, "Vui lòng đăng nhập", "UNAUTHORIZED");
+  const { id } = res.locals.validated.params as { id: string };
+  const deleted = await adminService.deleteAdminUser(id, req.user.id);
+  res.status(200).json({ deleted });
+}
+
 export async function listAdminMatchesController(_req: Request, res: Response) {
   const query = res.locals.validated.query as AdminListMatchesQuery;
   const data = await adminService.listAdminMatches(query);
@@ -172,4 +180,16 @@ export async function listAdminBookingsController(
   const query = res.locals.validated.query as AdminListBookingsQuery;
   const data = await adminService.listAdminBookings(query);
   res.status(200).json(data);
+}
+
+export async function updateAdminBookingRefundController(
+  req: Request,
+  res: Response,
+) {
+  const { id } = res.locals.validated.params as { id: string };
+  const booking = await adminService.updateAdminBookingRefund(
+    id,
+    req.body as AdminUpdateBookingRefundInput,
+  );
+  res.status(200).json({ booking });
 }

@@ -25,7 +25,15 @@ export const respondTeamInvitationSchema = z.object({
 
 export const createTeamSchema = z.object({
   name: z.string().trim().min(2, "Tên đội tối thiểu 2 ký tự").max(80),
-  logoUrl: z.url("URL logo không hợp lệ").optional(),
+  logoUrl: z
+    .string()
+    .trim()
+    .refine(
+      (val) => val.startsWith("preset:") || /^https?:\/\/\S+$/i.test(val),
+      "Logo đội không hợp lệ",
+    )
+    .nullable()
+    .optional(),
   jerseyColor: z.string().trim().min(1).max(40).optional(),
   skillLevel: z.enum(SkillLevel).default(SkillLevel.INTERMEDIATE),
   area: z.string().trim().min(2).max(100).optional(),

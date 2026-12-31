@@ -31,9 +31,119 @@ interface Requester {
   role: UserRole;
 }
 
+async function findOverlappingActiveTeamMatch(
+  tx: Prisma.TransactionClient,
+  params: {
+    teamId: string;
+    excludeMatchId?: string;
+    startAt: Date;
+    endAt: Date;
+  },
+) {
+  return tx.match.findFirst({
+    where: {
+      ...(params.excludeMatchId ? { id: { not: params.excludeMatchId } } : {}),
+      status: {
+        in: [
+          MatchStatus.LOOKING_FOR_OPPONENT,
+          MatchStatus.SCHEDULED,
+          MatchStatus.IN_PROGRESS,
+        ],
+      },
+      OR: [{ hostTeamId: params.teamId }, { opponentTeamId: params.teamId }],
+      booking: {
+        startAt: { lt: params.endAt },
+        endAt: { gt: params.startAt },
+      },
+    },
+    select: {
+      id: true,
+      hostTeam: { select: { name: true } },
+      opponentTeam: { select: { name: true } },
+      booking: { select: { startAt: true, endAt: true } },
+    },
+  });
+}
+
+async function withdrawOverlappingTeamRequests(
+  tx: Prisma.TransactionClient,
+  params: {
+    teamIds: string[];
+    excludeMatchId: string;
+    startAt: Date;
+    endAt: Date;
+  },
+) {
+  if (params.teamIds.length === 0) return [];
+
+  const overlapping = await tx.matchRequest.findMany({
+    where: {
+      matchId: { not: params.excludeMatchId },
+      teamId: { in: params.teamIds },
+      status: MatchRequestStatus.PENDING,
+      match: {
+        status: {
+          in: [
+            MatchStatus.LOOKING_FOR_OPPONENT,
+            MatchStatus.SCHEDULED,
+            MatchStatus.IN_PROGRESS,
+          ],
+        },
+        booking: {
+          startAt: { lt: params.endAt },
+          endAt: { gt: params.startAt },
+        },
+      },
+    },
+    select: {
+      id: true,
+      matchId: true,
+      teamId: true,
+      team: { select: { name: true, captainId: true } },
+      match: {
+        select: {
+          creatorId: true,
+          hostTeam: { select: { name: true } },
+        },
+      },
+    },
+  });
+
+  if (overlapping.length === 0) return [];
+
+  await tx.matchRequest.updateMany({
+    where: { id: { in: overlapping.map((r) => r.id) } },
+    data: { status: MatchRequestStatus.WITHDRAWN },
+  });
+
+  const notificationInputs: Prisma.NotificationCreateManyInput[] = [];
+  for (const reqItem of overlapping) {
+    const hostName = reqItem.match.hostTeam?.name ?? "đội khác";
+    notificationInputs.push({
+      userId: reqItem.team.captainId,
+      type: "MATCH_REQUEST_AUTO_WITHDRAWN",
+      title: "Đã tự rút lời mời cáp kèo trùng giờ",
+      body: `Lời mời của đội ${reqItem.team.name} gửi tới ${hostName} đã tự động rút vì đội bạn đã chốt một trận khác trùng giờ.`,
+      data: { matchId: reqItem.matchId, requestId: reqItem.id },
+    });
+    if (reqItem.match.creatorId !== reqItem.team.captainId) {
+      notificationInputs.push({
+        userId: reqItem.match.creatorId,
+        type: "MATCH_REQUEST_WITHDRAWN_CONFLICT",
+        title: "Đội khách đã tự rút lời mời cáp kèo",
+        body: `Đội ${reqItem.team.name} đã chốt một trận khác trùng giờ nên lời mời cáp kèo được tự động rút.`,
+        data: { matchId: reqItem.matchId, requestId: reqItem.id },
+      });
+    }
+  }
+
+  return createNotificationsInTx(tx, notificationInputs);
+}
+
 const publicUserSelect = {
   id: true,
   fullName: true,
+  avatarUrl: true,
   playerProfile: {
     select: {
       preferredPositions: true,
@@ -61,6 +171,7 @@ const publicBookingSelect = {
   startAt: true,
   endAt: true,
   totalAmount: true,
+  depositAmount: true,
   status: true,
   pitch: {
     select: {
@@ -213,35 +324,57 @@ export async function createMatch(creatorId: string, input: CreateMatchInput) {
   });
 }
 
-export async function listMatches(query: ListMatchesQuery) {
+export async function listMatches(
+  query: ListMatchesQuery,
+  requesterId?: string,
+) {
+  const now = new Date();
+  const hidePast =
+    query.status !== MatchStatus.COMPLETED &&
+    query.status !== MatchStatus.CANCELLED;
+  const requireFutureStart = query.status === MatchStatus.LOOKING_FOR_OPPONENT;
+
+  const bookingWhere: Prisma.BookingWhereInput = {
+    ...(query.district
+      ? {
+          pitch: {
+            complex: {
+              district: {
+                contains: query.district,
+                mode: "insensitive",
+              },
+            },
+          },
+        }
+      : {}),
+    ...(query.date
+      ? {
+          startAt: requireFutureStart
+            ? {
+                gt: now,
+                lt: vnDateTimeFromMinutes(query.date, 1440),
+              }
+            : { lt: vnDateTimeFromMinutes(query.date, 1440) },
+          endAt: hidePast
+            ? {
+                gt:
+                  vnDateTimeFromMinutes(query.date, 0) > now
+                    ? vnDateTimeFromMinutes(query.date, 0)
+                    : now,
+              }
+            : { gt: vnDateTimeFromMinutes(query.date, 0) },
+        }
+      : {
+          ...(requireFutureStart ? { startAt: { gt: now } } : {}),
+          ...(hidePast ? { endAt: { gt: now } } : {}),
+        }),
+  };
+
   const where: Prisma.MatchWhereInput = {
     ...(query.status ? { status: query.status } : {}),
     ...(query.mode ? { mode: query.mode } : {}),
     ...(query.skillLevel ? { skillLevel: query.skillLevel } : {}),
-    ...(query.district || query.date
-      ? {
-          booking: {
-            ...(query.district
-              ? {
-                  pitch: {
-                    complex: {
-                      district: {
-                        contains: query.district,
-                        mode: "insensitive",
-                      },
-                    },
-                  },
-                }
-              : {}),
-            ...(query.date
-              ? {
-                  startAt: { lt: vnDateTimeFromMinutes(query.date, 1440) },
-                  endAt: { gt: vnDateTimeFromMinutes(query.date, 0) },
-                }
-              : {}),
-          },
-        }
-      : {}),
+    ...(Object.keys(bookingWhere).length > 0 ? { booking: bookingWhere } : {}),
   };
 
   const skip = (query.page - 1) * query.limit;
@@ -256,8 +389,48 @@ export async function listMatches(query: ListMatchesQuery) {
     prisma.match.count({ where }),
   ]);
 
+  const requestStatusByMatchId = new Map<string, MatchRequestStatus>();
+  if (requesterId && items.length > 0) {
+    const myTeams = await prisma.team.findMany({
+      where: {
+        OR: [
+          { captainId: requesterId },
+          { members: { some: { userId: requesterId } } },
+        ],
+      },
+      select: { id: true },
+    });
+    const myTeamIds = myTeams.map((t) => t.id);
+    if (myTeamIds.length > 0) {
+      const myRequests = await prisma.matchRequest.findMany({
+        where: {
+          matchId: { in: items.map((m) => m.id) },
+          teamId: { in: myTeamIds },
+        },
+        select: { matchId: true, status: true },
+      });
+      const priority: Record<MatchRequestStatus, number> = {
+        ACCEPTED: 4,
+        PENDING: 3,
+        REJECTED: 2,
+        WITHDRAWN: 1,
+      };
+      for (const reqItem of myRequests) {
+        const current = requestStatusByMatchId.get(reqItem.matchId);
+        if (!current || priority[reqItem.status] > priority[current]) {
+          requestStatusByMatchId.set(reqItem.matchId, reqItem.status);
+        }
+      }
+    }
+  }
+
   return {
-    items,
+    items: items.map((item) => ({
+      ...item,
+      ...(requesterId
+        ? { myTeamRequestStatus: requestStatusByMatchId.get(item.id) ?? null }
+        : {}),
+    })),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -427,6 +600,12 @@ export async function createMatchRequest(
         hostTeamId: true,
         mode: true,
         status: true,
+        booking: {
+          select: {
+            startAt: true,
+            endAt: true,
+          },
+        },
       },
     });
     if (!match) {
@@ -467,6 +646,38 @@ export async function createMatchRequest(
         "Không thể tự gửi lời mời cáp kèo với đội của mình",
         "SELF_CHALLENGE_NOT_ALLOWED",
       );
+    }
+
+    if (match.hostTeamId) {
+      const hostMembership = await tx.teamMember.findUnique({
+        where: {
+          teamId_userId: { teamId: match.hostTeamId, userId: requester.id },
+        },
+        select: { userId: true },
+      });
+      if (hostMembership && requester.role !== UserRole.ADMIN) {
+        throw new AppError(
+          400,
+          "Bạn đang là thành viên đội chủ nhà nên không thể cáp kèo đối đầu trận này",
+          "ALREADY_IN_HOST_TEAM",
+        );
+      }
+    }
+
+    if (match.booking) {
+      const conflictMatch = await findOverlappingActiveTeamMatch(tx, {
+        teamId: team.id,
+        excludeMatchId: match.id,
+        startAt: match.booking.startAt,
+        endAt: match.booking.endAt,
+      });
+      if (conflictMatch) {
+        throw new AppError(
+          409,
+          `Đội ${team.name} đã có lịch đá trận khác trùng giờ nên không thể gửi lời mời cáp kèo`,
+          "TEAM_TIME_CONFLICT",
+        );
+      }
     }
 
     const existing = await tx.matchRequest.findUnique({
@@ -538,7 +749,7 @@ export async function createMatchRequest(
 export async function listMatchRequests(matchId: string, requester: Requester) {
   const match = await prisma.match.findUnique({
     where: { id: matchId },
-    select: { id: true, creatorId: true, mode: true },
+    select: { id: true, creatorId: true, hostTeamId: true, mode: true },
   });
   if (!match) {
     throw new AppError(404, "Không tìm thấy kèo đấu", "NOT_FOUND");
@@ -576,21 +787,55 @@ export async function listMatchRequests(matchId: string, requester: Requester) {
     },
   });
 
+  const overlapByTeamId = new Map<
+    string,
+    Array<{ id: string; fullName: string }>
+  >();
+  if (isHostOrAdmin && match.hostTeamId && requests.length > 0) {
+    const hostMembers = await prisma.teamMember.findMany({
+      where: { teamId: match.hostTeamId },
+      select: { userId: true },
+    });
+    const hostUserIds = hostMembers.map((m) => m.userId);
+    if (hostUserIds.length > 0) {
+      const overlappingMembers = await prisma.teamMember.findMany({
+        where: {
+          teamId: { in: requests.map((r) => r.teamId) },
+          userId: { in: hostUserIds },
+        },
+        select: {
+          teamId: true,
+          user: { select: { id: true, fullName: true } },
+        },
+      });
+      for (const m of overlappingMembers) {
+        const list = overlapByTeamId.get(m.teamId) ?? [];
+        list.push(m.user);
+        overlapByTeamId.set(m.teamId, list);
+      }
+    }
+  }
+
   // Chỉ lộ số điện thoại đội trưởng đội khách khi kèo đã chốt hoặc là chính đội đó
-  return requests.map((req) => ({
-    ...req,
-    team: {
-      ...req.team,
-      captain: {
-        id: req.team.captain.id,
-        fullName: req.team.captain.fullName,
-        ...(req.status === MatchRequestStatus.ACCEPTED ||
-        req.team.captainId === requester.id
-          ? { phone: req.team.captain.phone }
-          : {}),
+  return requests.map((req) => {
+    const overlapMembers = overlapByTeamId.get(req.teamId) ?? [];
+    return {
+      ...req,
+      overlapMemberCount: overlapMembers.length,
+      overlapMembers,
+      team: {
+        ...req.team,
+        captain: {
+          id: req.team.captain.id,
+          fullName: req.team.captain.fullName,
+          ...(req.status === MatchRequestStatus.ACCEPTED ||
+          req.team.captainId === requester.id
+            ? { phone: req.team.captain.phone }
+            : {}),
+        },
       },
-    },
-  }));
+    };
+  });
 }
 
 export async function acceptMatchRequest(
@@ -610,6 +855,7 @@ export async function acceptMatchRequest(
       where: { id: matchId },
       include: {
         hostTeam: { select: { name: true } },
+        booking: { select: { startAt: true, endAt: true } },
       },
     });
     if (!match) {
@@ -658,6 +904,22 @@ export async function acceptMatchRequest(
       );
     }
 
+    if (match.booking) {
+      const conflictMatch = await findOverlappingActiveTeamMatch(tx, {
+        teamId: request.teamId,
+        excludeMatchId: match.id,
+        startAt: match.booking.startAt,
+        endAt: match.booking.endAt,
+      });
+      if (conflictMatch) {
+        throw new AppError(
+          409,
+          `Đội ${request.team.name} đã được chốt một trận khác trùng giờ nên không thể chấp nhận lời mời này`,
+          "TEAM_TIME_CONFLICT",
+        );
+      }
+    }
+
     const otherPending = await tx.matchRequest.findMany({
       where: {
         matchId: match.id,
@@ -689,6 +951,77 @@ export async function acceptMatchRequest(
       },
     });
 
+    // Tự hủy đơn vãng lai đang hoạt động của các thành viên thuộc đội đối thủ vừa được chốt
+    const opponentMembers = await tx.teamMember.findMany({
+      where: { teamId: request.teamId },
+      select: { userId: true },
+    });
+    const opponentMemberIds = opponentMembers.map((m) => m.userId);
+
+    const pickupPost = await tx.pickupPost.findUnique({
+      where: { matchId: match.id },
+      select: {
+        id: true,
+        totalNeeded: true,
+        approvedCount: true,
+        status: true,
+      },
+    });
+
+    let cancelledPickupApps: Array<{
+      id: string;
+      userId: string;
+      status: PickupApplicationStatus;
+    }> = [];
+
+    if (pickupPost && opponentMemberIds.length > 0) {
+      cancelledPickupApps = await tx.pickupApplication.findMany({
+        where: {
+          pickupPostId: pickupPost.id,
+          userId: { in: opponentMemberIds },
+          status: {
+            in: [
+              PickupApplicationStatus.PENDING,
+              PickupApplicationStatus.WAITLISTED,
+              PickupApplicationStatus.APPROVED,
+            ],
+          },
+        },
+        select: { id: true, userId: true, status: true },
+      });
+
+      if (cancelledPickupApps.length > 0) {
+        await tx.pickupApplication.updateMany({
+          where: { id: { in: cancelledPickupApps.map((a) => a.id) } },
+          data: { status: PickupApplicationStatus.CANCELLED },
+        });
+
+        const approvedRemovedCount = cancelledPickupApps.filter(
+          (a) => a.status === PickupApplicationStatus.APPROVED,
+        ).length;
+
+        if (approvedRemovedCount > 0) {
+          const nextApprovedCount = Math.max(
+            0,
+            pickupPost.approvedCount - approvedRemovedCount,
+          );
+          const nextStatus =
+            pickupPost.status === PickupPostStatus.FULL &&
+            nextApprovedCount < pickupPost.totalNeeded
+              ? PickupPostStatus.OPEN
+              : pickupPost.status;
+
+          await tx.pickupPost.update({
+            where: { id: pickupPost.id },
+            data: {
+              approvedCount: nextApprovedCount,
+              status: nextStatus,
+            },
+          });
+        }
+      }
+    }
+
     const chatRoom = await tx.chatRoom.findUniqueOrThrow({
       where: { matchId: match.id },
     });
@@ -709,12 +1042,30 @@ export async function acceptMatchRequest(
         body: `Lời mời của đội ${r.team.name} không được chọn vì chủ kèo đã chốt đội khác.`,
         data: { matchId: match.id, requestId: r.id },
       })),
+      ...cancelledPickupApps.map((a) => ({
+        userId: a.userId,
+        type: "PICKUP_AUTO_CANCELLED",
+        title: "Đơn đá vãng lai đã được tự hủy",
+        body: `Đội ${request.team.name} của bạn đã được chốt làm đối thủ của trận này nên đơn đăng ký vãng lai đã tự động hủy.`,
+        data: { matchId: match.id, pickupPostId: pickupPost!.id },
+      })),
     ];
 
     const createdNotifications = await createNotificationsInTx(
       tx,
       notifications,
     );
+
+    const conflictRequestNotifications = match.booking
+      ? await withdrawOverlappingTeamRequests(tx, {
+          teamIds: [request.teamId, match.hostTeamId].filter(
+            (id): id is string => Boolean(id),
+          ),
+          excludeMatchId: match.id,
+          startAt: match.booking.startAt,
+          endAt: match.booking.endAt,
+        })
+      : [];
 
     const updatedMatch = await tx.match.findUniqueOrThrow({
       where: { id: match.id },
@@ -729,7 +1080,10 @@ export async function acceptMatchRequest(
       acceptedRequestId: request.id,
       rejectedCount: otherPending.length,
       chatRoom,
-      notifications: createdNotifications,
+      notifications: [
+        ...createdNotifications,
+        ...conflictRequestNotifications,
+      ],
     };
   });
 
@@ -924,24 +1278,39 @@ export async function submitMatchAttendance(
     );
   }
 
-  return prisma.matchAttendance.upsert({
-    where: {
-      matchId_teamId_userId: {
+  return prisma.$transaction(async (tx) => {
+    if (
+      match.mode === MatchMode.VERSUS_TEAM &&
+      input.response === AttendanceResponse.GOING
+    ) {
+      await tx.matchAttendance.deleteMany({
+        where: {
+          matchId: match.id,
+          userId,
+          teamId: { not: input.teamId },
+        },
+      });
+    }
+
+    return tx.matchAttendance.upsert({
+      where: {
+        matchId_teamId_userId: {
+          matchId: match.id,
+          teamId: input.teamId,
+          userId,
+        },
+      },
+      update: { response: input.response },
+      create: {
         matchId: match.id,
         teamId: input.teamId,
         userId,
+        response: input.response,
       },
-    },
-    update: { response: input.response },
-    create: {
-      matchId: match.id,
-      teamId: input.teamId,
-      userId,
-      response: input.response,
-    },
-    include: {
-      user: { select: publicUserSelect },
-    },
+      include: {
+        user: { select: publicUserSelect },
+      },
+    });
   });
 }
 
