@@ -346,6 +346,8 @@ async function navigate(page) {
 async function renderOverview(root) {
   const data = await apiFetch("/admin/overview");
   const m = data.metrics;
+  const totalAdmins =
+    m.totalAdmins ?? Math.max(0, m.totalUsers - m.totalPlayers - m.totalOwners);
   updatePendingBadge(m.pendingComplexes);
 
   root.innerHTML = `
@@ -353,7 +355,7 @@ async function renderOverview(root) {
       <div class="kpi-card">
         <div class="kpi-label">Tổng người dùng</div>
         <div class="kpi-value">${m.totalUsers}</div>
-        <div class="kpi-foot">${m.totalPlayers} cầu thủ · ${m.totalOwners} chủ sân · ${m.suspendedUsers} tạm khóa</div>
+        <div class="kpi-foot">${m.totalPlayers} cầu thủ · ${m.totalOwners} chủ sân · ${totalAdmins} admin · ${m.suspendedUsers} tạm khóa</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Cụm sân & Sân con</div>

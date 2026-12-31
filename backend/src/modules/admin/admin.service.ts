@@ -50,6 +50,7 @@ export async function getAdminOverview() {
     totalUsers,
     totalPlayers,
     totalOwners,
+    totalAdmins,
     suspendedUsers,
     totalComplexes,
     pendingComplexes,
@@ -68,6 +69,7 @@ export async function getAdminOverview() {
     prisma.user.count(),
     prisma.user.count({ where: { role: UserRole.USER } }),
     prisma.user.count({ where: { role: UserRole.OWNER } }),
+    prisma.user.count({ where: { role: UserRole.ADMIN } }),
     prisma.user.count({ where: { status: UserStatus.SUSPENDED } }),
     prisma.pitchComplex.count(),
     prisma.pitchComplex.count({
@@ -162,6 +164,7 @@ export async function getAdminOverview() {
       totalUsers,
       totalPlayers,
       totalOwners,
+      totalAdmins,
       suspendedUsers,
       totalComplexes,
       pendingComplexes,
