@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "361692444000",
+    "project_id": "matchmax-2dcd4",
+    "storage_bucket": "matchmax-2dcd4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:361692444000:android:c7c2417e3db62a9acc1a05",
+        "android_client_info": {
+          "package_name": "com.matchmax.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyASGxXpN7bL4VHf7l-I2U_l4U73fzyFHbo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

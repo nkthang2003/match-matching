@@ -20,7 +20,7 @@ import { connectSocket, disconnectSocket } from "@/services/socket";
 import { useAuthStore } from "@/store/auth.store";
 import {
   notificationResponseUrl,
-  registerPushTokenIfPermissionGranted,
+  registerPushTokenAfterLogin,
 } from "@/utils/notifications";
 import type { NotificationItem } from "@/types/api";
 
@@ -81,10 +81,10 @@ function AppCoordinator({ children }: { children: React.ReactNode }) {
     };
   }, [accessToken, user, queryClient]);
 
-  // Không xin quyền lúc khởi động. Chỉ đồng bộ token nếu người dùng đã cấp quyền trước đó.
+  // Xin quyền thông báo (chỉ khi chưa từng hỏi) và đăng ký Expo push token sau khi đăng nhập.
   useEffect(() => {
     if (!accessToken || !user) return;
-    void registerPushTokenIfPermissionGranted();
+    void registerPushTokenAfterLogin();
   }, [accessToken, user]);
 
   // Một listener xử lý notification tap khi app đang chạy và cold start.

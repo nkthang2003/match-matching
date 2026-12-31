@@ -10,6 +10,7 @@ import {
 } from "@/features/notifications/notifications.api";
 import type { CalendarEvent, CalendarReminder } from "@/types/api";
 
+const DEFAULT_CHANNEL_ID = "default";
 const REMINDER_CHANNEL_ID = "calendar-reminders";
 const PUSH_TOKEN_STORAGE_KEY = "registered_expo_push_token";
 
@@ -24,15 +25,28 @@ if (Platform.OS !== "web") {
   });
 }
 
-export async function ensureReminderNotificationChannel(): Promise<void> {
+export async function ensureNotificationChannels(): Promise<void> {
   if (Platform.OS !== "android") return;
-  await Notifications.setNotificationChannelAsync(REMINDER_CHANNEL_ID, {
-    name: "Nhắc lịch thi đấu",
-    description: "Nhắc trước các lịch đặt sân, trận đấu và đá vãng lai",
-    importance: AndroidImportance.HIGH,
-    vibrationPattern: [0, 250, 150, 250],
-    sound: "default",
-  });
+  await Promise.all([
+    Notifications.setNotificationChannelAsync(DEFAULT_CHANNEL_ID, {
+      name: "Thông báo chung",
+      description: "Cập nhật đặt sân, kèo đấu, vãng lai và đội bóng",
+      importance: AndroidImportance.HIGH,
+      vibrationPattern: [0, 250, 150, 250],
+      sound: "default",
+    }),
+    Notifications.setNotificationChannelAsync(REMINDER_CHANNEL_ID, {
+      name: "Nhắc lịch thi đấu",
+      description: "Nhắc trước các lịch đặt sân, trận đấu và đá vãng lai",
+      importance: AndroidImportance.HIGH,
+      vibrationPattern: [0, 250, 150, 250],
+      sound: "default",
+    }),
+  ]);
+}
+
+export async function ensureReminderNotificationChannel(): Promise<void> {
+  await ensureNotificationChannels();
 }
 
 export async function requestReminderPermission(): Promise<
@@ -63,7 +77,7 @@ export async function registerPushTokenIfPermissionGranted(): Promise<
 > {
   if (Platform.OS === "web" || !Device.isDevice) return "unsupported";
   try {
-    await ensureReminderNotificationChannel();
+    await ensureNotificationChannels();
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return "permission-not-granted";
     const projectId = getProjectId();
@@ -74,6 +88,24 @@ export async function registerPushTokenIfPermissionGranted(): Promise<
     await SecureStore.setItemAsync(PUSH_TOKEN_STORAGE_KEY, token);
     await cancelAllLocalCalendarReminders();
     return "registered";
+  } catch {
+    return "failed";
+  }
+}
+
+export async function registerPushTokenAfterLogin(): Promise<
+  "registered" | "permission-not-granted" | "unconfigured" | "unsupported" | "failed"
+> {
+  if (Platform.OS === "web" || !Device.isDevice) return "unsupported";
+  try {
+    await ensureNotificationChannels();
+    const current = await Notifications.getPermissionsAsync();
+    if (!current.granted && current.status === "undetermined") {
+      await Notifications.requestPermissionsAsync({
+        ios: { allowAlert: true, allowBadge: true, allowSound: true },
+      });
+    }
+    return await registerPushTokenIfPermissionGranted();
   } catch {
     return "failed";
   }

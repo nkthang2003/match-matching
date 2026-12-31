@@ -12,6 +12,7 @@
     },
     "android": {
       "package": "com.matchmax.app",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#0F8A43",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

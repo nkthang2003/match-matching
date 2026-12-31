@@ -1,11 +1,9 @@
 import crypto from "crypto";
-import { Expo, type ExpoPushMessage } from "expo-server-sdk";
 import * as cron from "node-cron";
 import { prisma } from "../config/db";
 import { getAccessibleEvent, type CalendarEvent } from "../modules/calendar/calendar.service";
 import { emitNotification } from "../modules/notifications/notifications.emitter";
 
-const expo = new Expo();
 const CLAIM_TIMEOUT_MS = 5 * 60_000;
 const BATCH_SIZE = 100;
 let isRunning = false;
@@ -18,46 +16,6 @@ function reminderData(event: CalendarEvent) {
     route: event.route,
     scheduledFor: event.startAt.toISOString(),
   };
-}
-
-async function sendExpoPush(
-  userId: string,
-  title: string,
-  body: string,
-  event: CalendarEvent,
-) {
-  const tokens = await prisma.deviceToken.findMany({ where: { userId } });
-  const validTokens = tokens.filter((token) => Expo.isExpoPushToken(token.expoPushToken));
-  if (validTokens.length === 0) return;
-
-  const messages: ExpoPushMessage[] = validTokens.map((token) => ({
-    to: token.expoPushToken,
-    title,
-    body,
-    sound: "default",
-    data: reminderData(event),
-  }));
-  const chunks = expo.chunkPushNotifications(messages);
-  let offset = 0;
-  for (const chunk of chunks) {
-    const chunkTokens = validTokens.slice(offset, offset + chunk.length);
-    offset += chunk.length;
-    try {
-      const tickets = await expo.sendPushNotificationsAsync(chunk);
-      const invalidTokens = tickets.flatMap((ticket, index) =>
-        ticket.status === "error" && ticket.details?.error === "DeviceNotRegistered"
-          ? [chunkTokens[index].expoPushToken]
-          : [],
-      );
-      if (invalidTokens.length > 0) {
-        await prisma.deviceToken.deleteMany({
-          where: { userId, expoPushToken: { in: invalidTokens } },
-        });
-      }
-    } catch (error) {
-      console.error("[schedule-reminders] Expo push failed:", error);
-    }
-  }
 }
 
 async function releaseOrDisableClaim(
@@ -130,12 +88,6 @@ async function processReminder(reminderId: string, claimToken: string) {
 
     if (!result) return;
     emitNotification(result.notification);
-    await sendExpoPush(
-      result.notification.userId,
-      result.notification.title,
-      result.notification.body,
-      result.event,
-    );
   } catch (error) {
     console.error(`[schedule-reminders] Failed reminder ${reminder.id}:`, error);
     await releaseOrDisableClaim(reminder.id, claimToken, false).catch((releaseError) => {
